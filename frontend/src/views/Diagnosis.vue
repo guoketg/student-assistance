@@ -1,7 +1,23 @@
 <template>
   <div class="diagnosis-page">
+    <PageHero
+      eyebrow="KNOWLEDGE DIAGNOSIS"
+      title="智能学情自测"
+      description="通过一组分层题目定位知识盲区，完成后会生成掌握度分析和下一步学习建议。"
+      icon="DocumentChecked"
+    >
+      <template #meta>
+        <el-tag effect="plain">{{ bankTotal }} 道题库</el-tag>
+        <el-tag type="success" effect="plain">约 {{ form.count }} 分钟</el-tag>
+      </template>
+    </PageHero>
     <el-card v-if="!currentQuiz" shadow="hover" class="start-card">
-      <template #header><div class="page-title"><el-icon><DocumentChecked /></el-icon> 智能学情自测测评</div></template>
+      <template #header>
+        <div class="diagnosis-card-title">
+          <div><span>ASSESSMENT SETUP</span><strong>设置本次测评</strong></div>
+          <small>选择范围后随机生成试卷</small>
+        </div>
+      </template>
       <el-form :model="form" label-width="120px">
         <el-form-item label="学习阶段">
           <el-radio-group v-model="form.stage" size="large">
@@ -102,6 +118,7 @@ import { storeToRefs } from 'pinia'
 import { useDiagnosisStore } from '../stores/diagnosis'
 import { ElMessage } from 'element-plus'
 import { recordStudyVisit } from '../api/learning'
+import PageHero from '../components/PageHero.vue'
 
 const store = useDiagnosisStore()
 const { currentQuiz, currentReport } = storeToRefs(store)
@@ -240,4 +257,22 @@ function resetQuiz() {
 .option-item { padding: 8px 12px; border: 1px solid #e8e8e8; border-radius: 8px; margin-right: 0 !important; }
 .quiz-area { max-width: 900px; margin: 0 auto; }
 .result-area { max-width: 700px; margin: 0 auto; }
+.diagnosis-page { padding-bottom: 28px; }
+.diagnosis-card-title { display: flex; align-items: end; justify-content: space-between; }
+.diagnosis-card-title div span,
+.diagnosis-card-title div strong { display: block; }
+.diagnosis-card-title div span { color: var(--primary); font-size: 8px; font-weight: 800; letter-spacing: .15em; }
+.diagnosis-card-title div strong { margin-top: 5px; color: var(--ink-950); font-size: 15px; }
+.diagnosis-card-title small { color: var(--ink-400); font-size: 10px; }
+.start-card { max-width: 980px; }
+.start-card :deep(.el-form) { max-width: 860px; padding: 4px 2px; }
+.start-card :deep(.el-form-item) { padding: 5px 0; }
+.start-card :deep(.el-checkbox.is-bordered) { border-radius: 10px; }
+@media (max-width: 720px) {
+  .diagnosis-card-title small { display: none; }
+  .start-card :deep(.el-form-item) { display: block; }
+  .start-card :deep(.el-form-item__label) { width: auto !important; margin-bottom: 7px; }
+  .start-card :deep(.el-radio-group) { display: grid; width: 100%; }
+  .start-card :deep(.el-radio-button__inner) { width: 100%; }
+}
 </style>

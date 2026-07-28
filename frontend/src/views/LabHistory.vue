@@ -1,18 +1,29 @@
 <template>
   <div class="history-page">
-    <header class="history-header">
-      <button class="back-btn" @click="$router.back()"><el-icon><ArrowLeft /></el-icon> 返回</button>
-      <h2>📋 编程实验室 · 已完成记录</h2>
-      <span class="history-count">共 {{ sessions.length }} 条记录</span>
-    </header>
+    <PageHero
+      eyebrow="LAB ARCHIVE"
+      title="实验学习档案"
+      description="集中查看已完成关卡的综合评分、答辩反馈、故障修复说明和能力验证结论。"
+      icon="DocumentChecked"
+    >
+      <template #meta>
+        <el-tag effect="plain">{{ sessions.length }} 条记录</el-tag>
+        <el-tag type="success" effect="plain">{{ verifiedCount }} 次完整验证</el-tag>
+      </template>
+      <template #actions>
+        <el-button @click="$router.back()"><el-icon><ArrowLeft /></el-icon>返回</el-button>
+        <el-button type="primary" @click="$router.push('/code-lab')">继续实验</el-button>
+      </template>
+    </PageHero>
 
     <div v-if="loading" class="loading-wrap" v-loading="true" element-loading-background="transparent"></div>
 
     <div v-else-if="!sessions.length" class="empty-state">
-      <div class="empty-icon">🧪</div>
-      <h3>还没有完成任何实验</h3>
-      <p>完成编程实验室的关卡后，你的成绩和复盘记录会显示在这里。</p>
-      <button class="go-lab-btn" @click="$router.push('/code-lab')">去编程实验室</button>
+      <span class="empty-eyebrow">YOUR FIRST RECORD</span>
+      <div class="empty-icon"><el-icon><Monitor /></el-icon></div>
+      <h3>完成第一关，建立学习档案</h3>
+      <p>通过代码测试并提交能力验证后，综合评分与 AI 反馈会自动保存在这里。</p>
+      <button class="go-lab-btn" @click="$router.push('/code-lab')">选择第一个关卡 <span>→</span></button>
     </div>
 
     <div v-else class="history-list">
@@ -125,14 +136,16 @@
 </template>
 
 <script setup>
-import { ref, onMounted } from 'vue'
+import { computed, ref, onMounted } from 'vue'
 import { useRouter } from 'vue-router'
 import { getCapabilityHistory } from '../api/capability'
+import PageHero from '../components/PageHero.vue'
 
 const router = useRouter()
 const sessions = ref([])
 const loading = ref(true)
 const expanded = ref(new Set())
+const verifiedCount = computed(() => sessions.value.filter(session => session.verified).length)
 
 onMounted(async () => {
   try {
@@ -180,9 +193,9 @@ function redoExercise(exerciseId) {
 
 <style scoped>
 .history-page {
-  max-width: 960px;
+  max-width: 1120px;
   margin: 0 auto;
-  padding: 32px 24px;
+  padding: 4px 0 32px;
   color: #303133;
 }
 .history-header {
@@ -208,29 +221,33 @@ function redoExercise(exerciseId) {
 .history-header h2 { margin: 0; font-size: 20px; }
 .history-count { color: #909399; font-size: 13px; margin-left: auto; }
 .loading-wrap { min-height: 300px; }
-.empty-state { text-align: center; padding: 80px 20px; }
-.empty-icon { font-size: 56px; margin-bottom: 16px; }
-.empty-state h3 { font-size: 18px; color: #303133; margin: 0 0 8px; }
-.empty-state p { color: #909399; font-size: 14px; margin: 0 0 20px; }
+.empty-state { display: flex; min-height: 390px; flex-direction: column; align-items: center; justify-content: center; padding: 58px 24px; border: 1px solid var(--line); border-radius: 20px; text-align: center; background: rgba(255,255,255,.88); box-shadow: var(--shadow-sm); }
+.empty-eyebrow { color: var(--primary); font-size: 8px; font-weight: 800; letter-spacing: .16em; }
+.empty-icon { display: grid; width: 72px; height: 72px; margin: 24px 0 18px; place-items: center; border-radius: 21px; color: var(--primary); background: #eef0fc; font-size: 31px; }
+.empty-state h3 { font-size: 19px; color: var(--ink-950); margin: 0 0 8px; }
+.empty-state p { max-width: 430px; color: var(--ink-400); font-size: 12px; line-height: 1.7; margin: 0 0 22px; }
 .go-lab-btn {
-  padding: 10px 24px;
+  padding: 11px 20px;
   border: 0;
-  border-radius: 8px;
-  background: linear-gradient(135deg, #725fff, #526dff);
+  border-radius: 11px;
+  background: var(--primary);
   color: #fff;
-  font-size: 14px;
+  font-size: 12px;
+  font-weight: 700;
   cursor: pointer;
+  box-shadow: 0 9px 20px rgba(70,87,216,.2);
 }
+.go-lab-btn span { margin-left: 7px; }
 
 .history-list { display: flex; flex-direction: column; gap: 14px; }
 .history-card {
   border: 1px solid #e4e7ed;
-  border-radius: 10px;
+  border-radius: 15px;
   background: #fff;
   overflow: hidden;
   transition: box-shadow .2s;
 }
-.history-card:hover { box-shadow: 0 2px 12px rgba(0,0,0,.06); }
+.history-card:hover { border-color: #cbd2ed; box-shadow: 0 11px 28px rgba(30,45,84,.08); }
 .history-card.verified { border-left: 4px solid #2e8b57; }
 .history-card.skipped { border-left: 4px solid #e6a817; }
 

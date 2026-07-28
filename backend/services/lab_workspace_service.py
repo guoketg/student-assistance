@@ -595,6 +595,7 @@ def get_progress_overview(user_id: int) -> dict:
         state = _read_state(root) if root.is_dir() else {"completed_stages": []}
         score_info = scores.get(exercise_id, {})
         overview[exercise_id] = {
+            "session_id": score_info.get("session_id"),
             "completed_stages": state.get("completed_stages", []),
             "virtual_env": (root / ".venv" / "pyvenv.cfg").is_file(),
             "total_stages": len(_course(exercise_id)["stages"]),
@@ -603,10 +604,12 @@ def get_progress_overview(user_id: int) -> dict:
             "test_score": score_info.get("test_score"),
             "defense_score": score_info.get("defense_score"),
             "repair_score": score_info.get("repair_score"),
+            "variant_score": score_info.get("variant_score"),
             "verified": score_info.get("verified", False),
             "skipped": score_info.get("skipped", False),
             "status": score_info.get("status", ""),
             "dimensions": score_info.get("dimensions", {}),
+            "defense_feedback": score_info.get("defense_feedback", []),
         }
     return overview
 
@@ -801,6 +804,79 @@ def _execution_environment() -> dict:
         "TEMP", "TMP", "TMPDIR", "LANG", "LC_ALL", "TZ",
     )
     return {key: os.environ[key] for key in allowed if os.environ.get(key)}
+
+
+def _project_env_values(root: Path) -> dict[str, str]:
+    """Read the current project .env without mutating the backend process env."""
+    path = root / ".env"
+    if not path.is_file():
+        return {}
+    values: dict[str, str] = {}
+    try:
+        lines = path.read_text(encoding="utf-8-sig").splitlines()
+    except (OSError, UnicodeDecodeError):
+        return {}
+    for raw_line in lines:
+        line = raw_line.strip()
+        if not line or line.startswith("#"):
+            continue
+        if line.lower().startswith("export "):
+            line = line[7:].lstrip()
+        if "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        key = key.strip()
+        value = value.strip()
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in {"'", '"'}:
+            value = value[1:-1]
+        if key:
+            values[key] = value
+    return values
+
+
+def _project_api_config(root: Path) -> dict[str, str]:
+    values = _project_env_values(root)
+    key_names = (
+        "DEEPSEEK_API_KEY", "OPENAI_API_KEY", "LLM_API_KEY", "API_KEY",
+    )
+    api_key = next((values.get(name, "").strip() for name in key_names if values.get(name, "").strip()), "")
+    placeholders = {
+        "your-api-key", "your_api_key", "replace-me", "replace_me",
+        "changeme", "test", "demo", "sk-xxx",
+    }
+    if api_key.lower() in placeholders or api_key.startswith(("<", "${")):
+        api_key = ""
+    return {
+        "api_key": api_key,
+        "base_url": (
+            values.get("LLM_BASE_URL")
+            or values.get("OPENAI_BASE_URL")
+            or values.get("DEEPSEEK_BASE_URL")
+            or ""
+        ).strip(),
+        "model_name": (
+            values.get("LLM_MODEL")
+            or values.get("OPENAI_MODEL")
+            or values.get("DEEPSEEK_MODEL")
+            or values.get("MODEL_NAME")
+            or ""
+        ).strip(),
+    }
+
+
+def _add_project_api_key_check(root: Path, add) -> dict[str, str]:
+    config = _project_api_config(root)
+    available = bool(config["api_key"])
+    add(
+        "项目 API Key",
+        available,
+        (
+            "当前项目 .env 中已配置 API Key（仅校验存在性，不会显示或保存密钥）"
+            if available
+            else "当前项目 .env 中没有可用的 API Key。请填写 DEEPSEEK_API_KEY、OPENAI_API_KEY、LLM_API_KEY 或 API_KEY 后重新测试"
+        ),
+    )
+    return config
 
 
 def _terminal_environment(root: Path, state: dict) -> tuple[dict, str]:
@@ -1236,7 +1312,13 @@ def _run_integration_runtime_test(root: Path, exercise_id: str, course: dict, ad
         add("运行时集成测试", False, "app.py 内容过短，请完成代码后再测试")
         return
 
-    # ── 读取用户的真实 API 配置 ──
+    # 项目测试必须以当前工作区的 .env 为准。不能从个人中心偷偷补入 Key，
+    # 否则学生删除项目 Key 后，测试仍会错误地显示通过。
+    project_config = _project_api_config(root)
+    if not project_config["api_key"]:
+        return
+
+    # 个人中心只为缺省的接口地址和模型名提供便利，不再提供 API Key。
     try:
         from database import get_db
         conn = get_db()
@@ -1248,17 +1330,10 @@ def _run_integration_runtime_test(root: Path, exercise_id: str, course: dict, ad
     except Exception:
         user_config = None
 
-    if not user_config or not user_config.get("api_key"):
-        add(
-            "运行时集成测试", False,
-            "请先在「个人中心 → AI大模型配置」中配置您的 API Key、接口地址和模型名称，"
-            "否则无法进行真实运行验证。配置后重新点击检查。"
-        )
-        return
-
-    api_key = user_config["api_key"]
-    base_url = user_config.get("base_url", "https://api.deepseek.com")
-    model_name = user_config.get("model_name", "deepseek-v4-pro")
+    user_config = user_config or {}
+    api_key = project_config["api_key"]
+    base_url = project_config["base_url"] or user_config.get("base_url") or "https://api.deepseek.com"
+    model_name = project_config["model_name"] or user_config.get("model_name") or "deepseek-chat"
 
     # ── 准备运行环境 ──
     env = _execution_environment()
@@ -1357,6 +1432,7 @@ def check_stage(
     if not stage:
         raise ValueError("未找到该阶段")
     checks: list[dict] = []
+    invalidated_stage_ids: list[str] = []
 
     def add(label: str, passed: bool, detail: str, cases: list[dict] | None = None) -> None:
         item = {"label": label, "passed": bool(passed), "detail": detail}
@@ -1472,6 +1548,7 @@ def check_stage(
             add("密钥安全", not _contains_secret(root),
                 "未发现硬编码密钥" if not _contains_secret(root)
                 else "疑似把真实密钥写进了代码，请改用 .env 环境变量")
+            _add_project_api_key_check(root, add)
             # 尝试运行 app.py（使用用户配置的 API Key）
             if allow_runtime:
                 _run_integration_runtime_test(root, exercise_id, course, add, user_id)
@@ -1528,8 +1605,9 @@ def check_stage(
             except SyntaxError as exc:
                 add("app.py 语法", False, f"第 {exc.lineno or '?'} 行：{exc.msg}")
             add("密钥安全", not _contains_secret(root), "未发现硬编码密钥" if not _contains_secret(root) else "疑似把真实密钥写进了代码，请改用环境变量")
+            _add_project_api_key_check(root, add)
 
-            # ── 实际运行集成测试（使用用户真实 API Key）──
+            # ── 实际运行集成测试（使用项目 .env 中的真实 API Key）──
             if allow_runtime:
                 _run_integration_runtime_test(root, exercise_id, course, add, user_id)
     elif stage_id == "acceptance":
@@ -1544,7 +1622,17 @@ def check_stage(
             for item in course["stages"][:-1]
         ]
         for item in prior:
-            add(item["title"], item["passed"], item["summary"])
+            if not item["passed"]:
+                invalidated_stage_ids.append(item["id"])
+            failed_details = [
+                str(check.get("detail", "")).strip()
+                for check in item.get("checks", [])
+                if not check.get("passed") and str(check.get("detail", "")).strip()
+            ]
+            detail = item["summary"]
+            if failed_details:
+                detail = "；".join(failed_details[:3])
+            add(item["title"], item["passed"], detail)
         solution = root / "solution.py"
         if solution.is_file():
             judged = judge_submission(exercise_id, solution.read_text(encoding="utf-8"))
@@ -1563,6 +1651,8 @@ def check_stage(
     state = _read_state(root)
     if persist:
         completed = set(state.get("completed_stages", []))
+        if stage_id == "acceptance":
+            completed.difference_update(invalidated_stage_ids)
         if result["passed"]:
             completed.add(stage_id)
         else:
@@ -1792,9 +1882,9 @@ async def ask_assistant(
 
 # ── Lab Assistant Tool Definitions ──
 
-def _lab_tool_schemas() -> list[dict]:
+def _lab_tool_schemas(*, allow_writes: bool = False) -> list[dict]:
     """Build OpenAI Function Calling tool schemas for the lab assistant."""
-    return [
+    schemas = [
         {
             "type": "function",
             "function": {
@@ -1886,6 +1976,62 @@ def _lab_tool_schemas() -> list[dict]:
             },
         },
     ]
+    if allow_writes:
+        schemas.extend([
+            {
+                "type": "function",
+                "function": {
+                    "name": "write_project_file",
+                    "description": (
+                        "创建或完整覆盖项目内的文本文件。用户要求创建文件、填写代码、"
+                        "修改配置或修复实现时直接调用；路径只能位于当前项目内。"
+                    ),
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "path": {"type": "string", "description": "项目内相对路径，如 solution.py、src/tools.py"},
+                            "content": {"type": "string", "description": "要写入文件的完整文本内容"},
+                        },
+                        "required": ["path", "content"],
+                        "additionalProperties": False,
+                    },
+                },
+            },
+            {
+                "type": "function",
+                "function": {
+                    "name": "create_project_directory",
+                    "description": "在当前项目内创建目录及所需父目录。",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "path": {"type": "string", "description": "项目内相对目录，如 src/tools"},
+                        },
+                        "required": ["path"],
+                        "additionalProperties": False,
+                    },
+                },
+            },
+            {
+                "type": "function",
+                "function": {
+                    "name": "run_terminal_command",
+                    "description": (
+                        "在当前项目终端中执行命令并返回退出状态和输出。"
+                        "可用于创建虚拟环境、安装依赖、运行 Python、测试和查看项目状态。"
+                    ),
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "command": {"type": "string", "description": "要在当前项目目录执行的终端命令"},
+                        },
+                        "required": ["command"],
+                        "additionalProperties": False,
+                    },
+                },
+            },
+        ])
+    return schemas
 
 
 def _execute_lab_tool(tool_name: str, tool_args: dict, user_id: int, exercise_id: str) -> str:
@@ -1970,6 +2116,30 @@ def _execute_lab_tool(tool_name: str, tool_args: dict, user_id: int, exercise_id
             status = "✓" if s["id"] in completed else "○"
             lines.append(f"  {status} {s['title']} ({s['id']})")
         return "\n".join(lines)
+
+    elif tool_name == "write_project_file":
+        path = str(tool_args.get("path", "")).strip()
+        content = tool_args.get("content", "")
+        if not isinstance(content, str):
+            return "错误：文件内容必须是文本"
+        saved = save_file(user_id, exercise_id, path, content)
+        return f"已写入 {saved['path']}（{len(content.encode('utf-8'))} 字节）"
+
+    elif tool_name == "create_project_directory":
+        path = str(tool_args.get("path", "")).strip()
+        created = create_directory(user_id, exercise_id, path)
+        return f"已创建目录 {created['path']}"
+
+    elif tool_name == "run_terminal_command":
+        command = str(tool_args.get("command", "")).strip()
+        if not command:
+            return "错误：终端命令不能为空"
+        result = run_terminal(user_id, exercise_id, command)
+        output = _redact_tutor_context(result.get("output", ""), limit=3000).strip()
+        summary = f"命令退出状态：{result.get('exit_code', 1)}"
+        if output:
+            summary += f"\n终端输出：\n{output}"
+        return summary
 
     return f"未知工具：{tool_name}"
 
@@ -2072,10 +2242,13 @@ async def ask_assistant_streaming(
 - check_stage_status(stage_id): 查看某阶段的测试通过情况
 - get_terminal_log(): 查看最近终端输出
 - get_exercise_info(): 获取关卡元数据和阶段列表
+{'''- write_project_file(path, content): 创建文件或写入完整代码
+- create_project_directory(path): 创建项目目录
+- run_terminal_command(command): 在项目内运行终端命令并读取结果''' if mode == 'agent' else ''}
 
 【教学规则】
 1. 先诊断，再引导。用工具查看代码/测试结果后，再给建议
-2. 渐进提示：1级给方向，2级定位结构，3级才给局部示例；禁止直接贴完整答案
+2. Agent 模式下，用户明确要求创建、修改、修复或运行时，直接使用工具完成，并根据终端结果继续修正；普通求助仍采用渐进提示
 3. 苏格拉底式提问：一次只问一个能暴露理解程度的问题
 4. 重点解释 LangChain/LangGraph 的对象、参数和工程作用；基础 Python 语法仅在它是根因时解释
 5. 代码和命令放进 Markdown 围栏，中文回答控制在 500 字以内
@@ -2115,7 +2288,7 @@ async def ask_assistant_streaming(
             llm_messages.append(lc_msg)
     llm_messages.append(HumanMessage(content=question))
 
-    schemas = _lab_tool_schemas()
+    schemas = _lab_tool_schemas(allow_writes=mode == "agent")
     observations = []
     collected_answer = ""
 
@@ -2219,12 +2392,16 @@ async def ask_assistant_streaming(
                         result = f"工具执行失败: {tool_err}"
                         logger.warning("Lab tool %s failed: %s", tool_name, tool_err)
 
+                    mutating_tool = tool_name in {
+                        "write_project_file", "create_project_directory", "run_terminal_command",
+                    }
                     yield _json.dumps({
                         "type": "tool_result",
                         "tool": tool_name,
                         "status": "completed",
                         "detail": f"已执行 {tool_name}",
-                        "preview": result[:200],
+                        "preview": _redact_tutor_context(result[:500], limit=500),
+                        "workspace_changed": mutating_tool,
                     }, ensure_ascii=False) + "\n"
 
                     observations.append({

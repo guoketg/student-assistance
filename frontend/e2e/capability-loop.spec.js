@@ -104,7 +104,7 @@ def dispatch_ticket(ticket, agents, now_minutes):
   await page.locator('.repair-brief textarea').fill(
     '故障根因是关键返回值被改成空值，导致测试读取不到字典；我恢复了返回表达式并重新运行全部用例。',
   )
-  await page.getByRole('button', { name: '验证修复' }).click()
+  await page.getByRole('button', { name: '提交故障修复并判题' }).click()
 
   await expect(page.getByText('能力证据报告')).toBeVisible({ timeout: 30000 })
   await expect(page.locator('.verified-badge')).toHaveText('能力已验证')

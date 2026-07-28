@@ -1,10 +1,25 @@
 <template>
   <div class="error-book-page">
+    <PageHero
+      v-if="activeSession === undefined"
+      eyebrow="ERROR REVIEW"
+      title="错题本"
+      description="按测评整理错误原因和复习进度，把每一次失误变成可追踪的知识补强任务。"
+      icon="EditPen"
+    >
+      <template #meta>
+        <el-tag type="danger" effect="plain">{{ totalErrors }} 道错题</el-tag>
+        <el-tag effect="plain">{{ sessions.length }} 次测评</el-tag>
+      </template>
+      <template #actions>
+        <el-button type="primary" @click="$router.push('/diagnosis')">开始新测评</el-button>
+      </template>
+    </PageHero>
     <!-- 第一级：测评会话列表 -->
-    <el-card v-if="activeSession === undefined" shadow="hover" v-loading="loading">
+    <el-card v-if="activeSession === undefined" shadow="hover" v-loading="loading" class="error-overview-card">
       <template #header>
         <div style="display:flex;justify-content:space-between;align-items:center">
-          <div class="page-title"><el-icon><EditPen /></el-icon> 错题本</div>
+          <div class="error-list-heading"><span>REVIEW QUEUE</span><strong>待复习记录</strong></div>
           <div style="display:flex;align-items:center;gap:8px">
             <el-button
               v-if="selectedSessions.size > 0"
@@ -14,7 +29,7 @@
             >
               <el-icon><Delete /></el-icon> 批量删除 ({{ selectedSessions.size }})
             </el-button>
-            <el-tag type="danger">共 {{ totalErrors }} 道错题 · {{ sessions.length }} 次测评</el-tag>
+            <el-tag type="info" effect="plain">按最近测评排序</el-tag>
           </div>
         </div>
       </template>
@@ -178,6 +193,7 @@ import { useLearningStore } from '../stores/learning'
 import { deleteSessionErrors, deleteOrphanErrors, recordStudyVisit } from '../api/learning'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { marked } from 'marked'
+import PageHero from '../components/PageHero.vue'
 
 const store = useLearningStore()
 const loading = ref(false)
@@ -473,4 +489,18 @@ function getErrorTypeColor(type) {
 .analysis-text :deep(p) { margin: 4px 0; }
 .analysis-text :deep(strong) { color: #1a1a2e; }
 .analysis-text :deep(h1), .analysis-text :deep(h2), .analysis-text :deep(h3) { font-size: 15px; margin: 8px 0 4px; color: #303133; }
+.error-book-page { padding-bottom: 28px; }
+.error-list-heading span,
+.error-list-heading strong { display: block; }
+.error-list-heading span { color: var(--primary); font-size: 8px; font-weight: 800; letter-spacing: .15em; }
+.error-list-heading strong { margin-top: 4px; color: var(--ink-950); font-size: 14px; }
+.error-overview-card :deep(.el-empty) { min-height: 300px; }
+.session-card { border-color: var(--line); border-radius: 13px; background: #fbfcff; }
+.session-card:hover { border-color: #cbd2ef; background: #f7f8ff; transform: translateX(2px); }
+@media (max-width: 720px) {
+  .session-body { align-items: flex-start; flex-direction: column; gap: 12px; }
+  .session-right { width: 100%; justify-content: space-between; }
+  .answer-row { flex-direction: column; }
+  .answer-arrow { transform: rotate(90deg); }
+}
 </style>

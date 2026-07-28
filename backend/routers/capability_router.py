@@ -1,6 +1,6 @@
 """编程能力验证闭环 API。"""
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
 from pydantic import BaseModel, Field
 
 from auth import get_current_user
@@ -49,9 +49,20 @@ async def start_session(req: SessionStartRequest, current_user: dict = Depends(g
 
 
 @router.get("/sessions/{session_id}", response_model=APIResponse)
-async def get_session(session_id: int, current_user: dict = Depends(get_current_user)):
+async def get_session(
+    session_id: int,
+    background_tasks: BackgroundTasks,
+    current_user: dict = Depends(get_current_user),
+):
     try:
-        return APIResponse(data=capability_service.get_session(current_user["id"], session_id))
+        data = capability_service.get_session(current_user["id"], session_id)
+        if capability_service.defense_grading_pending(data):
+            background_tasks.add_task(
+                capability_service.grade_defense_answers,
+                current_user["id"],
+                session_id,
+            )
+        return APIResponse(data=data)
     except Exception as exc:
         _bad_request(exc)
 
@@ -73,11 +84,22 @@ async def mark_code_passed(session_id: int, req: CodePassedRequest, current_user
 
 
 @router.post("/sessions/{session_id}/defense", response_model=APIResponse)
-async def submit_defense(session_id: int, req: DefenseRequest, current_user: dict = Depends(get_current_user)):
+async def submit_defense(
+    session_id: int,
+    req: DefenseRequest,
+    background_tasks: BackgroundTasks,
+    current_user: dict = Depends(get_current_user),
+):
     try:
-        return APIResponse(data=await capability_service.submit_defense(
+        data = await capability_service.submit_defense(
             current_user["id"], session_id, req.answers, req.ai_usage
-        ))
+        )
+        background_tasks.add_task(
+            capability_service.grade_defense_answers,
+            current_user["id"],
+            session_id,
+        )
+        return APIResponse(data=data)
     except Exception as exc:
         _bad_request(exc)
 
@@ -104,12 +126,24 @@ async def skip_capability(session_id: int, current_user: dict = Depends(get_curr
 
 
 @router.get("/sessions/{session_id}/review", response_model=APIResponse)
-async def review_session(session_id: int, current_user: dict = Depends(get_current_user)):
+async def review_session(
+    session_id: int,
+    background_tasks: BackgroundTasks,
+    current_user: dict = Depends(get_current_user),
+):
     """获取能力验证回顾数据，包含用户回答与标准答案对比。"""
     try:
-        return APIResponse(data=await capability_service.get_session_review(
+        data = await capability_service.get_session_review(
             current_user["id"], session_id
-        ))
+        )
+        session = capability_service.get_session(current_user["id"], session_id)
+        if capability_service.defense_grading_pending(session):
+            background_tasks.add_task(
+                capability_service.grade_defense_answers,
+                current_user["id"],
+                session_id,
+            )
+        return APIResponse(data=data)
     except Exception as exc:
         _bad_request(exc)
 

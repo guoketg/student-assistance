@@ -1,8 +1,19 @@
 <template>
   <div class="profile-page">
+    <PageHero
+      eyebrow="PERSONAL WORKSPACE"
+      title="个人中心"
+      description="管理学习画像、AI 记忆和模型能力。配置会用于个性化答疑、学习路径与知识库检索。"
+      icon="User"
+    >
+      <template #meta>
+        <el-tag effect="plain">{{ userStore.user?.learning_stage || '入门' }}阶段</el-tag>
+        <el-tag :type="deepseekConfigured ? 'success' : 'warning'" effect="plain">{{ deepseekConfigured ? '模型已配置' : '待配置模型' }}</el-tag>
+      </template>
+    </PageHero>
     <el-row :gutter="20">
       <el-col :span="8">
-        <el-card shadow="hover" style="text-align:center">
+        <el-card shadow="hover" class="profile-identity-card">
           <el-avatar :size="80"><el-icon :size="40"><UserFilled /></el-icon></el-avatar>
           <h2 style="margin:12px 0 4px">{{ userStore.user?.nickname || '未设置' }}</h2>
           <el-tag>{{ userStore.user?.learning_stage || '入门' }} 学习者</el-tag>
@@ -349,6 +360,7 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import { getLLMConfig, saveLLMConfig, resetLLMConfig, saveEmbeddingConfig, saveSearchConfig } from '../api/llm'
 import { getMemoryOverview, getKnowledgeDetail, createMemory, updateMemory, deleteMemory } from '../api/qa'
 import { marked } from 'marked'
+import PageHero from '../components/PageHero.vue'
 
 const userStore = useUserStore()
 const saving = ref(false)
@@ -853,5 +865,14 @@ async function handleResetLLM() {
   margin: 0;
   font-size: 12px;
   color: #909399;
+}
+.profile-page { padding-bottom: 32px; }
+.profile-identity-card { position: sticky; top: 0; text-align: center; }
+.profile-identity-card :deep(.el-card__body) { padding: 28px 22px !important; }
+.profile-page :deep(.el-form-item__label) { color: var(--ink-600); font-size: 12px; font-weight: 650; }
+.profile-page :deep(.el-card + .el-card) { margin-top: 16px !important; }
+@media (max-width: 900px) {
+  .profile-identity-card { position: static; margin-bottom: 14px; }
+  .profile-page :deep(.el-col) { max-width: 100%; flex: 0 0 100%; }
 }
 </style>

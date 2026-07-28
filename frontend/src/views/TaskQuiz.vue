@@ -2,14 +2,16 @@
   <div class="task-quiz-page">
     <!-- Header -->
     <div v-if="currentQuiz" class="quiz-header">
-      <el-page-header @back="goBackToLearningPath" style="margin-bottom:16px">
-        <template #content>
-          <span>专项练习 - {{ currentQuiz.task_context?.topic || '每日任务' }}</span>
-          <el-tag size="small" style="margin-left:8px" type="success">
-            Day {{ currentQuiz.task_context?.day }}
-          </el-tag>
-        </template>
-      </el-page-header>
+      <PageHero
+        eyebrow="FOCUSED PRACTICE"
+        :title="currentQuiz.task_context?.topic || '专项练习'"
+        :description="`围绕「${currentQuiz.task_context?.knowledge || '当前知识点'}」进行针对性巩固，提交后会同步更新学习数据。`"
+        icon="EditPen"
+        compact
+      >
+        <template #meta><el-tag size="small" type="success">Day {{ currentQuiz.task_context?.day }}</el-tag></template>
+        <template #actions><el-button @click="goBackToLearningPath">返回学习路径</el-button></template>
+      </PageHero>
     </div>
 
     <!-- 答题中 -->
@@ -85,6 +87,7 @@ import { storeToRefs } from 'pinia'
 import { useDiagnosisStore } from '../stores/diagnosis'
 import { useStatStore } from '../stores/statStore'
 import { ElMessage } from 'element-plus'
+import PageHero from '../components/PageHero.vue'
 
 const router = useRouter()
 const store = useDiagnosisStore()
@@ -165,5 +168,6 @@ function retryQuiz() {
 .quiz-area { max-width: 900px; margin: 0 auto; }
 .result-area { max-width: 700px; margin: 0 auto; }
 .task-quiz-page { max-width: 960px; margin: 0 auto; }
-.quiz-header { max-width: 900px; margin: 0 auto 0; }
+.quiz-header { max-width: 900px; margin: 0 auto; }
+.task-quiz-page { padding: 4px 0 30px; }
 </style>

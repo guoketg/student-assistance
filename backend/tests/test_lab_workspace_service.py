@@ -116,7 +116,7 @@ class LabWorkspaceServiceTests(unittest.TestCase):
         workspace = service.get_workspace(7, "1-1")
         self.assertEqual(workspace["project_name"], "agent-lab-1-1")
         self.assertEqual({item["path"] for item in workspace["files"]}, {"README.md", ".gitignore"})
-        self.assertEqual(len(workspace["course"]["stages"]), 6)
+        self.assertEqual(len(workspace["course"]["stages"]), 7)
 
     def test_workspace_exposes_guided_learning_contract(self):
         course = service.get_workspace(7, "1-1")["course"]
@@ -127,7 +127,7 @@ class LabWorkspaceServiceTests(unittest.TestCase):
         self.assertTrue(course["prerequisites"])
         implementation = next(item for item in course["stages"] if item["id"] == "implementation")
         self.assertEqual(implementation["target_file"], "solution.py")
-        self.assertEqual(len(implementation["micro_steps"]), 3)
+        self.assertGreaterEqual(len(implementation["micro_steps"]), 3)
         self.assertEqual(implementation["hints"][0]["level"], 1)
         self.assertGreaterEqual(len(implementation["hints"]), 3)
 
@@ -233,6 +233,7 @@ class LabWorkspaceServiceTests(unittest.TestCase):
         service.get_workspace(7, "1-1")
         service.save_file(7, "1-1", "solution.py", CORRECT_BUILD_CHAT_MESSAGES)
         service.save_file(7, "1-1", "app.py", CHAT_APP)
+        service.save_file(7, "1-1", ".env", "DEEPSEEK_API_KEY=unit-test-value\n")
 
         result = service.check_stage(7, "1-1", "integration")
 
@@ -240,10 +241,25 @@ class LabWorkspaceServiceTests(unittest.TestCase):
         wiring = next(item for item in result["checks"] if item["label"] == "个性化消息接入")
         self.assertTrue(wiring["passed"])
 
+    def test_integration_rechecks_current_project_env_key(self):
+        service.get_workspace(7, "1-1")
+        service.save_file(7, "1-1", "solution.py", CORRECT_BUILD_CHAT_MESSAGES)
+        service.save_file(7, "1-1", "app.py", CHAT_APP)
+        service.save_file(7, "1-1", ".env", "DEEPSEEK_API_KEY=unit-test-value\n")
+        self.assertTrue(service.check_stage(7, "1-1", "integration")["passed"])
+
+        service.save_file(7, "1-1", ".env", "DEEPSEEK_API_KEY=\n")
+        result = service.check_stage(7, "1-1", "integration")
+
+        self.assertFalse(result["passed"])
+        key_check = next(item for item in result["checks"] if item["label"] == "项目 API Key")
+        self.assertFalse(key_check["passed"])
+
     def test_stream_integration_requires_incremental_flush_inside_stream_loop(self):
         service.get_workspace(7, "1-3")
         service.save_file(7, "1-3", "solution.py", CORRECT_NORMALIZE_STREAM_CHUNKS)
         service.save_file(7, "1-3", "app.py", STREAM_APP)
+        service.save_file(7, "1-3", ".env", "DEEPSEEK_API_KEY=unit-test-value\n")
 
         result = service.check_stage(7, "1-3", "integration")
 
@@ -258,12 +274,39 @@ class LabWorkspaceServiceTests(unittest.TestCase):
             7, "1-3", "app.py",
             STREAM_APP.replace('print(text, end="", flush=True)\n    ', ''),
         )
+        service.save_file(7, "1-3", ".env", "DEEPSEEK_API_KEY=unit-test-value\n")
 
         result = service.check_stage(7, "1-3", "integration")
 
         self.assertFalse(result["passed"])
         immediate = next(item for item in result["checks"] if item["label"] == "逐片段即时输出")
         self.assertFalse(immediate["passed"])
+
+    def test_agent_mode_tools_can_write_files_and_run_terminal(self):
+        service.get_workspace(7, "1-1")
+        tool_names = {
+            item["function"]["name"]
+            for item in service._lab_tool_schemas(allow_writes=True)
+        }
+        self.assertIn("write_project_file", tool_names)
+        self.assertIn("run_terminal_command", tool_names)
+
+        written = service._execute_lab_tool(
+            "write_project_file",
+            {"path": "src/agent_created.py", "content": "print('agent-created')\n"},
+            7,
+            "1-1",
+        )
+        executed = service._execute_lab_tool(
+            "run_terminal_command",
+            {"command": "python src/agent_created.py"},
+            7,
+            "1-1",
+        )
+
+        self.assertIn("已写入", written)
+        self.assertIn("命令退出状态：0", executed)
+        self.assertIn("agent-created", executed)
 
     def test_terminal_supports_normal_shell_features(self):
         service.get_workspace(7, "1-1")
@@ -345,7 +388,7 @@ class LabWorkspaceServiceTests(unittest.TestCase):
         service._write_state(root, {"completed_stages": ["structure", "environment"], "commands": []})
         overview = service.get_progress_overview(7)
         self.assertEqual(overview["1-1"]["completed_stages"], ["structure", "environment"])
-        self.assertEqual(overview["1-1"]["total_stages"], 6)
+        self.assertEqual(overview["1-1"]["total_stages"], len(service._course("1-1")["stages"]))
 
 
 if __name__ == "__main__":

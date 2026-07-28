@@ -218,6 +218,26 @@
       <div class="side-panel-resize-handle" @mousedown="startSidePanelResize"></div>
 
       <section class="editor-column">
+        <div v-if="capabilityStatus === 'repair_pending'" class="stage-submit-banner">
+          <div>
+            <small>当前阶段 · 故障修复</small>
+            <b>修复 solution.py 后，填写根因说明并提交判题</b>
+          </div>
+          <button class="primary-action" :disabled="capabilityBusy" @click="defenseDialog = true">
+            <el-icon><CircleCheck /></el-icon>
+            填写说明并提交
+          </button>
+        </div>
+        <div v-else-if="capabilityStatus === 'variant_pending'" class="stage-submit-banner variant">
+          <div>
+            <small>当前阶段 · 变式迁移</small>
+            <b>完成 solution.py 中的变式代码后，从这里提交</b>
+          </div>
+          <button class="primary-action" :disabled="variantBusy || capabilityBusy" @click="openVariantSubmission">
+            <el-icon><MagicStick /></el-icon>
+            提交变式迁移
+          </button>
+        </div>
         <div class="editor-tabs">
           <button
             v-for="path in openTabs"
@@ -372,12 +392,12 @@
       <div v-else class="review-body">
         <div class="review-overview">
           <div :class="['review-total-score', reviewSummary.defense_score >= 60 ? 'passed' : 'retry']">
-            <strong>{{ reviewSummary.defense_score || 0 }}</strong><span>/ 100</span>
+            <strong>{{ reviewSummary.grading_status === 'completed' ? (reviewSummary.defense_score || 0) : '--' }}</strong><span>/ 100</span>
           </div>
           <div>
             <small>原理答辩总分</small>
-            <b>{{ reviewSummary.defense_score >= 60 ? '已达到通过线' : '需要补充后再次提交' }}</b>
-            <p>本次分数和每题评语已写入学习档案，后续 AI 会按最新熟练度调整辅导重点。</p>
+            <b>{{ reviewSummary.grading_status === 'completed' ? '三道题均已完成 AI 评分' : '原理答辩已完成，AI 正在后台评分' }}</b>
+            <p>{{ reviewSummary.grading_status === 'completed' ? '每题评分与评语已写入学习档案。' : '评分不会阻塞故障修复；分析完成后这里会自动更新。' }}</p>
           </div>
         </div>
         <div v-for="(item, index) in reviewItems" :key="item.question_id" class="review-card">
@@ -388,7 +408,7 @@
               <small>考察重点：{{ item.focus }}</small>
             </div>
             <span :class="['review-score-tag', item.user_score >= 70 ? 'good' : item.user_score >= 50 ? 'ok' : 'low']">
-              {{ item.user_score }}分
+              {{ item.grading_status === 'completed' ? `${item.user_score}分` : '评分中' }}
             </span>
           </div>
           <div class="review-compare">
@@ -410,6 +430,22 @@
               <div class="review-answer reference" v-html="renderMarkdown(item.reference_answer || '（正在生成...）')"></div>
             </div>
           </div>
+        </div>
+        <div v-if="repairReview.explanation || reviewSummary.repair_score" class="repair-review-card">
+          <div class="repair-review-heading">
+            <div>
+              <small>故障修复评分详情</small>
+              <b>{{ repairReview.tests_passed ? '测试已恢复' : '测试仍有未通过项' }}</b>
+            </div>
+            <span>{{ reviewSummary.repair_score || 0 }}分</span>
+          </div>
+          <div class="repair-score-grid">
+            <div><small>测试恢复</small><b>{{ repairReview.test_score || 0 }} / 80</b></div>
+            <div><small>根因说明</small><b>{{ repairReview.explanation_score || 0 }} / 20</b></div>
+            <div><small>通过用例</small><b>{{ repairReview.passed_count || 0 }} / {{ repairReview.total || 0 }}</b></div>
+          </div>
+          <p v-if="repairReview.description"><b>注入故障：</b>{{ repairReview.description }}</p>
+          <p v-if="repairReview.explanation"><b>你的修复说明：</b>{{ repairReview.explanation }}</p>
         </div>
         <p class="review-tip">对比你的回答和标准答案，先理解差异，再进入下一阶段。</p>
         <button class="primary-action review-next-action" @click="finishDefenseReview">
@@ -444,7 +480,12 @@
     </el-dialog>
 
     <el-dialog v-model="defenseDialog" width="760px" class="dark-dialog" :close-on-click-modal="false">
-      <template #header><div class="dialog-title"><span>功能验收通过</span><b>继续完成原理答辩</b></div></template>
+      <template #header>
+        <div class="dialog-title">
+          <span>{{ capabilityStatus === 'defense_pending' ? '功能验收通过' : '能力验证闭环' }}</span>
+          <b>{{ capabilityStatus === 'defense_pending' ? '继续完成原理答辩' : capabilityStatus === 'repair_pending' ? '提交故障修复' : '查看能力报告' }}</b>
+        </div>
+      </template>
       <div v-if="capabilityStatus === 'defense_pending'" class="defense-form">
         <p>请结合你刚写的项目回答。重点说明框架接口的作用，不考查基础 Python 语法。</p>
         <label v-for="(question, index) in defenseQuestions" :key="question.id">
@@ -456,10 +497,17 @@
       <div v-else-if="capabilityStatus === 'repair_pending'" class="repair-form">
         <h3>故障已经写入 solution.py</h3>
         <p>{{ capabilitySession?.mutation_description }}</p>
-        <p>请回到编辑器运行并修复，然后在这里说明根因。</p>
+        <p>请先在编辑器中完成修复，再填写根因说明。提交后系统保存真实评分并直接解锁变式迁移，测试分数不会阻塞流程。</p>
         <el-input v-model="repairExplanation" type="textarea" :rows="4" placeholder="至少20字：故障根因是什么，你修改了哪里？" />
-        <button class="primary-action dialog-submit" @click="defenseDialog = false">回到编辑器修复</button>
-        <button class="outline-button dialog-submit" style="margin-left:8px;" @click="openReviewDialog">📋 查看答辩回顾</button>
+        <div class="repair-actions">
+          <button class="primary-action dialog-submit" :disabled="capabilityBusy" @click="submitRepairCode">
+            <el-icon v-if="capabilityBusy" class="is-loading"><Loading /></el-icon>
+            <el-icon v-else><CircleCheck /></el-icon>
+            {{ capabilityBusy ? '正在判题…' : '提交故障修复并判题' }}
+          </button>
+          <button class="outline-button dialog-submit" :disabled="capabilityBusy" @click="defenseDialog = false">返回编辑器继续修复</button>
+          <button class="outline-button dialog-submit" :disabled="capabilityBusy" @click="openReviewDialog">📋 查看答辩回顾</button>
+        </div>
       </div>
       <div v-else-if="capabilityStatus === 'skipped'" class="verified-report">
         <div class="score-ring low">{{ capabilitySession?.report?.total_score || capabilitySession?.total_score || 0 }}</div>
@@ -473,8 +521,8 @@
       </div>
       <div v-else-if="capabilityStatus === 'variant_pending'" class="verified-report">
         <div class="score-ring ok">{{ capabilitySession?.repair_score || 0 }}</div>
-        <h2>故障修复通过！</h2>
-        <p>修复已通过，但还有一个挑战：<b>变式迁移</b>。在新场景中独立完成代码，检验你是否真正掌握了核心概念。</p>
+        <h2>故障修复已提交</h2>
+        <p>本次修复已完成评分，测试结果只影响分数、不阻塞流程。接下来完成<b>变式迁移</b>，在新场景中检验掌握程度。</p>
         <button class="primary-action" style="margin-top:12px;" @click="defenseDialog = false; variantDialog = true; ensureVariantScenario()">
           🔀 开始变式迁移
         </button>
@@ -513,7 +561,7 @@ import {
 import { bindCodeBlockActions, renderMarkdown } from '../composables/useCodeBlockRenderer'
 import LabFileTree from '../components/LabFileTree.vue'
 import {
-  markCapabilityCodePassed, recordCapabilityEvents, startCapabilitySession,
+  getCapabilitySession, markCapabilityCodePassed, recordCapabilityEvents, startCapabilitySession,
   submitCapabilityDefense, submitCapabilityRepair,
   getSessionReview,
   generateVariant, submitVariant,
@@ -603,7 +651,8 @@ const defenseDialog = ref(false)
 const reviewDialog = ref(false)
 const reviewLoading = ref(false)
 const reviewItems = ref([])
-const reviewSummary = reactive({ defense_score: 0, status: '' })
+const reviewSummary = reactive({ defense_score: 0, repair_score: 0, status: '', grading_status: '' })
+const repairReview = reactive({})
 const reviewNextAction = ref('')
 const defenseAnswers = reactive({})
 const repairExplanation = ref('')
@@ -611,6 +660,7 @@ const variantCode = ref('')
 const variantBusy = ref(false)
 const variantDialog = ref(false)
 const capabilityStatus = computed(() => capabilitySession.value?.status || 'coding')
+const defenseGradingStatus = computed(() => capabilitySession.value?.defense_grading_status || 'not_started')
 const defenseQuestions = computed(() => capabilitySession.value?.defense_questions || [])
 const acceptancePassed = computed(() => completedStages.value.includes('acceptance'))
 const currentStageIndex = computed(() => Math.max(0, stages.value.findIndex(item => item.id === currentStage.value)))
@@ -635,8 +685,8 @@ const visibleExplorerEntries = computed(() => {
 const topActionLabel = computed(() => {
   if (capabilityStatus.value === 'verified') return '查看能力报告'
   if (capabilityStatus.value === 'skipped') return '查看分数（已跳过验证）'
-  if (capabilityStatus.value === 'variant_pending') return '进入变式迁移'
-  if (capabilityStatus.value === 'repair_pending') return '填写修复说明'
+  if (capabilityStatus.value === 'variant_pending') return '提交变式迁移'
+  if (capabilityStatus.value === 'repair_pending') return '填写说明并提交修复'
   if (capabilityStatus.value === 'defense_pending') return '继续原理答辩'
   if (acceptancePassed.value) return '开始原理答辩'
   if (checkingStage.value) return `正在检查：${currentStageRecord.value?.title || '当前步骤'}`
@@ -670,10 +720,14 @@ const capabilitySteps = computed(() => {
     {
       id: 'defense',
       label: '原理答辩',
-      detail: capabilitySession.value?.defense_score
+      detail: defenseGradingStatus.value === 'completed'
         ? '评分与点评已保存'
+        : capabilityStatus.value !== 'defense_pending' && capabilityStatus.value !== 'coding'
+          ? '已完成，AI 后台评分中'
         : '解释你的实现依据',
-      score: scoreOrNull(capabilitySession.value?.defense_score),
+      score: defenseGradingStatus.value === 'completed'
+        ? scoreOrNull(capabilitySession.value?.defense_score)
+        : null,
     },
     {
       id: 'repair',
@@ -717,7 +771,7 @@ const flowProgressPercent = computed(() => {
 const flowHeadline = computed(() => {
   if (capabilityStatus.value === 'verified') return '四项能力证据已完成'
   if (capabilityStatus.value === 'variant_pending') return '最后一步：完成变式迁移'
-  if (capabilityStatus.value === 'repair_pending') return '答辩已评分，开始故障修复'
+  if (capabilityStatus.value === 'repair_pending') return '原理答辩已完成，开始故障修复'
   if (capabilityStatus.value === 'defense_pending') return '功能通过，等待原理答辩'
   return acceptancePassed.value ? '实验已验收，开始能力验证' : '先完成当前实验步骤'
 })
@@ -752,6 +806,7 @@ watch(visibleHints, value => {
 const learningEventQueue = []
 let learningEventFlushTimer = null
 let lastEditSnapshotAt = 0
+let defenseGradingPollTimer = null
 
 function queueLearningEvent(type, payload = {}) {
   learningEventQueue.push({ type, payload })
@@ -780,8 +835,38 @@ async function flushLearningEvents() {
 async function ensureCapabilitySession() {
   const session = await startCapabilitySession(exerciseId.value)
   capabilitySession.value = session
+  if (['pending', 'grading'].includes(session.defense_grading_status)) {
+    startDefenseGradingPolling()
+  }
   await flushLearningEvents()
   return session
+}
+
+function stopDefenseGradingPolling() {
+  if (defenseGradingPollTimer) window.clearInterval(defenseGradingPollTimer)
+  defenseGradingPollTimer = null
+}
+
+async function pollDefenseGrading() {
+  const sessionId = capabilitySession.value?.id
+  if (!sessionId) return
+  try {
+    const latest = await getCapabilitySession(sessionId)
+    const previousStatus = defenseGradingStatus.value
+    capabilitySession.value = { ...capabilitySession.value, ...latest }
+    if (latest.defense_grading_status === 'completed') {
+      stopDefenseGradingPolling()
+      if (previousStatus !== 'completed') ElMessage.success('AI 已完成原理答辩评分，结果已自动更新')
+    }
+  } catch (_) {
+    // 后台评分失败不会影响学生继续故障修复，下次轮询会自动重试。
+  }
+}
+
+function startDefenseGradingPolling() {
+  if (defenseGradingPollTimer) return
+  pollDefenseGrading()
+  defenseGradingPollTimer = window.setInterval(pollDefenseGrading, 4000)
 }
 
 function restoreHintProgress() {
@@ -1544,6 +1629,7 @@ async function sendAssistant() {
   // Push a placeholder assistant message for streaming
   const streamMsg = { role: 'assistant', content: '', toolCalls: [], observations: [] }
   chatMessages.value.push(streamMsg)
+  let workspaceChanged = false
 
   try {
     await saveAll()
@@ -1576,6 +1662,7 @@ async function sendAssistant() {
               tc.detail = event.detail || ''
               tc.preview = event.preview || ''
             }
+            if (event.workspace_changed) workspaceChanged = true
             scrollChat()
             break
           case 'done':
@@ -1615,6 +1702,13 @@ async function sendAssistant() {
     // Remove empty placeholder if no content was received
     if (!streamMsg.content && !streamMsg.toolCalls.length) {
       chatMessages.value = chatMessages.value.filter(m => m !== streamMsg)
+    }
+    if (workspaceChanged && !signal.aborted) {
+      const previousLeftMode = leftMode.value
+      const previousActivePath = activePath.value
+      await loadWorkspace(false)
+      leftMode.value = previousLeftMode
+      if (previousActivePath && models.has(previousActivePath)) openFile(previousActivePath)
     }
     scrollChat()
   }
@@ -1666,6 +1760,11 @@ async function ensureVariantScenario() {
   }
 }
 
+async function openVariantSubmission() {
+  await ensureVariantScenario()
+  variantDialog.value = true
+}
+
 async function handleVariantSubmit() {
   const code = variantCode.value.trim() || models.get('solution.py')?.getValue() || ''
   if (!code.trim()) return ElMessage.warning('请先在编辑器中编写变式代码')
@@ -1682,12 +1781,14 @@ async function handleVariantSubmit() {
           ...failedCases.map(c => ({ type: 'error', text: `  ✗ ${c.description}: ${c.error || '未满足预期'}` })),
         )
       }
-      return ElMessage.warning(`变式测试通过 ${evaluation.passed_count || 0}/${evaluation.total || '?'}，请继续完善`)
+      ElMessage.warning(`变式已完成评分：通过 ${evaluation.passed_count || 0}/${evaluation.total || '?'}，本阶段不再阻塞后续流程`)
     }
     capabilitySession.value = { ...capabilitySession.value, ...result, status: 'verified', report: result.report }
     variantDialog.value = false
     defenseDialog.value = true
-    ElMessage.success('🎉 变式迁移通过！完整能力验证完成。')
+    ElMessage.success(result.variant_passed ? '🎉 变式迁移通过！完整能力验证完成。' : '变式迁移已评分并保存，完整能力验证完成。')
+  } catch (error) {
+    ElMessage.error(error.response?.data?.detail || error.message || '变式迁移提交失败，请稍后重试')
   } finally {
     variantBusy.value = false
   }
@@ -1718,13 +1819,17 @@ async function openCapabilityStep(stepId) {
   if (stepId === 'defense') {
     if (capabilityStatus.value === 'defense_pending') {
       defenseDialog.value = true
-    } else if (capabilitySession.value?.defense_score) {
+    } else if (capabilityStatus.value !== 'coding') {
       await openReviewDialog()
     }
     return
   }
-  if (stepId === 'repair' && capabilityStatus.value === 'repair_pending') {
-    defenseDialog.value = true
+  if (stepId === 'repair') {
+    if (capabilityStatus.value === 'repair_pending') {
+      defenseDialog.value = true
+    } else if (Number(capabilitySession.value?.repair_score) > 0) {
+      await openReviewDialog()
+    }
     return
   }
   if (stepId === 'variant' && capabilityStatus.value === 'variant_pending') {
@@ -1743,7 +1848,11 @@ async function openReviewDialog() {
     const data = await getSessionReview(capabilitySession.value.id)
     reviewItems.value = data.review_items || []
     reviewSummary.defense_score = Number(data.defense_score || 0)
+    reviewSummary.repair_score = Number(data.repair_score || 0)
     reviewSummary.status = data.status || ''
+    reviewSummary.grading_status = data.defense_grading_status || ''
+    Object.keys(repairReview).forEach(key => delete repairReview[key])
+    Object.assign(repairReview, data.repair_review || {})
   } catch (e) {
     ElMessage.error(e.response?.data?.detail || '获取回顾数据失败')
   } finally {
@@ -1774,13 +1883,9 @@ async function submitDefenseAnswers() {
     const answers = defenseQuestions.value.map(item => ({ question_id: item.id, answer: defenseAnswers[item.id] }))
     const result = await submitCapabilityDefense(capabilitySession.value.id, answers, 'AI提供了提示')
     capabilitySession.value = result
-    reviewItems.value = result.review_items || []
-    reviewSummary.defense_score = Number(result.defense_score || 0)
-    reviewSummary.status = result.status || ''
-    reviewNextAction.value = result.defense_passed ? 'repair' : 'retry'
 
     if (result.defense_passed) {
-      // 先持久化故障现场，再展示评分；用户确认看完后进入修复。
+      // 答辩提交后立即持久化故障现场；AI 评分在后台异步补齐。
       await saveLabFile(exerciseId.value, 'solution.py', result.mutation_code)
       models.get('solution.py')?.setValue(result.mutation_code)
       dirtyFiles.delete('solution.py')
@@ -1797,8 +1902,10 @@ async function submitDefenseAnswers() {
       )
     }
     defenseDialog.value = false
-    reviewDialog.value = true
-    reviewLoading.value = false
+    startDefenseGradingPolling()
+    ElMessage.success('原理答辩已完成，故障修复已解锁；AI 评分将在后台自动更新')
+  } catch (error) {
+    ElMessage.error(error.response?.data?.detail || error.message || '答辩提交失败，请稍后重试')
   } finally { capabilityBusy.value = false }
 }
 
@@ -1811,22 +1918,25 @@ async function submitRepairCode() {
   try {
     await saveAll()
     const result = await submitCapabilityRepair(capabilitySession.value.id, models.get('solution.py').getValue(), repairExplanation.value)
-    if (!result.repair_passed) {
-      const evaluation = result.evaluation || {}
-      const failedCases = (evaluation.results || []).filter(c => !c.passed)
-      if (failedCases.length) {
-        terminalLines.value.push(
-          { type: 'error', text: `修复未通过，仍有 ${failedCases.length} 个测试点失败:` },
-          ...failedCases.map(c => ({ type: 'error', text: `  ✗ ${c.description}: ${c.error || '未满足预期'}` })),
-        )
-      }
-      return ElMessage.warning('修复仍未通过，请结合终端和 Agent 助手继续定位')
+    const evaluation = result.evaluation || {}
+    const failedCases = (evaluation.results || []).filter(c => !c.passed)
+    if (failedCases.length) {
+      terminalLines.value.push(
+        { type: 'error', text: `故障修复已提交，本次仍有 ${failedCases.length} 个测试点未通过，结果已计入评分：` },
+        ...failedCases.map(c => ({ type: 'error', text: `  ✗ ${c.description}: ${c.error || '未满足预期'}` })),
+      )
     }
-    // 检查后端返回的状态（可能有变式迁移或直接完成）
+    // 提交即完成本阶段；测试结果只影响评分，不再阻塞变式迁移。
     const newStatus = result.status || 'verified'
     capabilitySession.value = { ...capabilitySession.value, ...result, status: newStatus, report: result.report }
     defenseDialog.value = true
-    ElMessage.success(newStatus === 'variant_pending' ? '故障修复通过！还有变式迁移挑战等你完成。' : '故障修复通过！')
+    ElMessage.success(
+      newStatus === 'variant_pending'
+        ? `故障修复已提交并完成评分（${Math.round(result.repair_score || 0)}分），变式迁移已解锁`
+        : '故障修复已提交并完成评分',
+    )
+  } catch (error) {
+    ElMessage.error(error.response?.data?.detail || error.message || '故障修复提交失败，请稍后重试')
   } finally { capabilityBusy.value = false }
 }
 
@@ -1855,6 +1965,7 @@ onBeforeUnmount(() => {
   if (learningEventFlushTimer) window.clearTimeout(learningEventFlushTimer)
   if (autoSaveTimer) window.clearTimeout(autoSaveTimer)
   if (assistantAbortController) assistantAbortController.abort()
+  stopDefenseGradingPolling()
   flushLearningEvents().catch(() => {})
   document.removeEventListener('mousemove', handleTerminalResize)
   document.removeEventListener('mouseup', stopTerminalResize)
@@ -1894,9 +2005,10 @@ button { font:inherit; }
 .lesson-labels{display:flex;flex-wrap:wrap;gap:5px}.lesson-labels span,.lesson-labels em{padding:3px 6px;border-radius:10px;font-size:9px;font-style:normal}.lesson-labels span{color:#a99fff;background:#27224c}.lesson-labels em{color:#8fcdb2;background:#153127}.lesson-intro>p{font-size:11px}.learning-contract{display:grid;gap:6px;margin-top:10px}.learning-contract>div{padding:7px 8px;border:1px solid #243149;border-radius:6px;background:#0b1321}.learning-contract small,.learning-contract b{display:block}.learning-contract small{color:#69778d;font-size:8px;text-transform:uppercase;letter-spacing:.05em}.learning-contract b{margin-top:3px;color:#bac6d7;font-size:9px;line-height:1.45}.contract-details{margin-top:8px;border-top:1px solid #253149;padding-top:7px}.contract-details summary{color:#9e95ff;font-size:9px;cursor:pointer}.contract-details pre{max-height:130px;margin:7px 0;padding:7px;overflow:auto;border-radius:5px;color:#b8c5d7;background:#080f1b;font:9px/1.5 'Cascadia Code',Consolas,monospace;white-space:pre-wrap}.contract-details ul{margin:5px 0 0;padding-left:16px;color:#8997ab;font-size:9px;line-height:1.55}.stage-list{flex:1;min-height:0}.stage-card.current{border-color:#554ca0}.stage-heading b em{display:inline-block;margin-left:4px;padding:1px 4px;border-radius:5px;color:#c8c2ff;background:#332c79;font-size:8px;font-style:normal}.micro-step-plan{margin:9px 0;padding:8px;border:1px solid #2b3850;border-radius:7px;background:#0b1321}.micro-step-plan>strong{display:block;margin-bottom:7px;color:#c5c0ff;font-size:9px}.micro-step-plan ol{margin:0;padding:0;list-style:none}.micro-step-plan li{display:flex;align-items:flex-start;gap:7px;padding:5px 0;border-top:1px solid rgba(255,255,255,.05)}.micro-step-plan li:first-child{border-top:0}.micro-step-plan li>span{width:17px;height:17px;display:grid;flex:0 0 17px;place-items:center;border-radius:50%;color:#aaa3ff;background:#282253;font-size:8px}.micro-step-plan p{margin:0}.micro-step-plan b,.micro-step-plan small{display:block;font-size:9px}.micro-step-plan small{margin-top:2px;color:#6f7e94;line-height:1.4}.hint-ladder{display:grid;gap:6px;margin-top:9px}.hint-reveal{width:100%;display:flex;align-items:center;justify-content:center;gap:5px;padding:7px;border:1px dashed #4b4778;border-radius:6px;color:#b8b1ff;background:#171630;font-size:9px;cursor:pointer}.hint-reveal:disabled{color:#68738a;border-color:#30394a;background:#111823;cursor:default}.hint-card{padding:8px;border-left:2px solid #7467ef;border-radius:5px;background:#171b30}.hint-card span{float:right;color:#6f7c91;font-size:8px}.hint-card b{display:block;color:#bcb7ff;font-size:9px}.hint-card p{margin:4px 0 0;color:#9aa7ba;font-size:9px;line-height:1.55}.reflection-card{margin:10px 8px 14px;padding:10px;border:1px solid #34415a;border-radius:8px;background:#101a2a}.reflection-heading{display:flex;align-items:center;justify-content:space-between}.reflection-heading span{color:#d7def0;font-size:11px;font-weight:700}.reflection-heading em{padding:2px 6px;border-radius:8px;color:#e5b96c;background:#3a2d18;font-size:8px;font-style:normal}.reflection-heading em.done{color:#8cd6af;background:#173526}.reflection-card>p{margin:7px 0;color:#7f8da2;font-size:9px;line-height:1.5}.reflection-card label{display:block;margin-top:9px}.reflection-card label>span{display:block;margin-bottom:5px;color:#abb6c8;font-size:9px;line-height:1.45}.reflection-card textarea{width:100%;resize:vertical;box-sizing:border-box;padding:7px;border:1px solid #303e56;border-radius:6px;color:#dbe4f2;background:#09111e;font:9px/1.5 inherit;outline:none}.reflection-card textarea:focus{border-color:#6d5dfc}.reflection-card textarea:disabled{opacity:.7}.reflection-card .check-button{margin-top:10px}
 .process-evidence-summary{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;margin-top:12px;text-align:left}.process-evidence-summary span{padding:7px 9px;border:1px solid #dfe5ef;border-radius:7px;color:#7a8494;background:#f7f9fc;font-size:11px}.process-evidence-summary b{float:right;color:#465066}
 .editor-column{min-width:0;display:flex;flex-direction:column;overflow:hidden;background:#0b111d}.editor-tabs{flex:0 0 38px;display:flex;min-width:0;background:#0c1320;border-bottom:1px solid var(--line);overflow:hidden}.editor-tabs>button:not(.save-button){height:38px;display:flex;align-items:center;gap:6px;padding:0 10px;border:0;border-right:1px solid #202b3d;color:#8794a7;background:#101826;font-size:11px;cursor:pointer;white-space:nowrap}.editor-tabs>button.active{color:#e9eef7;background:#0b111d;border-top:1px solid #7464ff}.tab-dot{width:7px;height:7px;border-radius:50%;background:currentColor}.tab-close{font-size:12px;opacity:0}.editor-tabs button:hover .tab-close{opacity:1}.editor-tabs button i{font-style:normal;color:#887aff}.editor-spacer{flex:1}.save-button{border:0;border-left:1px solid var(--line);background:#0e1726;color:#9aa8bc;padding:0 11px;cursor:pointer;display:flex;gap:5px;align-items:center;font-size:11px}.monaco-host{min-width:0;min-height:200px;flex:1}.welcome-editor{grid-row:auto;flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;color:#8190a7}.welcome-logo{width:60px;height:60px;border-radius:18px;font-size:29px;opacity:.75}.welcome-editor h2{font-size:18px;color:#c9d3e2;margin:18px 0 6px}.welcome-editor p{font-size:12px;margin:0 0 20px}.terminal-panel{min-height:80px;overflow:hidden;border-top:1px solid var(--line);background:#090f1a}.terminal-resize-handle{flex:0 0 24px;position:relative;z-index:10;display:flex;align-items:center;justify-content:center;height:24px;cursor:ns-resize;user-select:none;margin:-2px 0}.terminal-resize-handle:hover .terminal-resize-bar,.workbench.resizing-terminal .terminal-resize-bar{height:6px;background:#5b6cf0;box-shadow:0 0 8px rgba(91,108,240,.35)}.terminal-resize-bar{width:100%;height:5px;border-radius:3px;background:#2a3a54;transition:all .15s}.workbench.resizing-terminal .agent-panel,.workbench.resizing-terminal .side-panel,.workbench.resizing-terminal .activity-bar,.workbench.resizing-terminal .side-panel-resize-handle{pointer-events:none}.workbench.resizing-terminal,.workbench.resizing-terminal *{user-select:none!important}.terminal-tabs{height:35px;display:flex;align-items:center;border-bottom:1px solid #1e293a}.terminal-tabs button{height:35px;border:0;color:#8997aa;background:transparent;font-size:11px;padding:0 12px;cursor:pointer}.terminal-tabs button.active{color:#e4eaf3;border-bottom:1px solid #796bff}.terminal-tabs span{margin-left:auto;color:#526077;font-size:10px}.terminal-tabs span.running{color:#5ed5a4}.terminal-tabs .stop-terminal{height:24px;margin-left:9px;padding:0 8px;border:1px solid #633844;border-radius:5px;color:#ff9aaa;background:#28141b}.terminal-output{height:calc(100% - 36px);overflow:auto;padding:9px 13px;color:#bfcbda;font:12px/1.55 'Cascadia Code',Consolas,monospace;cursor:text;user-select:text}.terminal-output *{user-select:text}.terminal-welcome{color:#687891;margin-bottom:6px}.terminal-line{display:flex;gap:8px}.terminal-line pre{margin:0;white-space:pre-wrap;font:inherit}.terminal-line.command pre{color:#e7ecf4}.terminal-line.error pre{color:#ff7f8f}.terminal-line.output pre{color:#a6b8ca}.terminal-line.status pre{color:#6fd2a8}.prompt-symbol{color:#58d5a2;font-weight:800}.prompt-env{color:#67d5a4;font-weight:700}.terminal-input-row{display:flex;align-items:center;gap:7px}.prompt-path{color:#8075ff}.terminal-input-row input{flex:1;border:0;outline:0;color:#fff;background:transparent;font:inherit;user-select:text}
+.stage-submit-banner{display:flex;flex:0 0 auto;align-items:center;justify-content:space-between;gap:16px;padding:9px 12px;border-bottom:1px solid #315543;background:linear-gradient(90deg,#10251f,#111d28)}.stage-submit-banner.variant{border-bottom-color:#4d4389;background:linear-gradient(90deg,#1b1838,#111d28)}.stage-submit-banner>div{min-width:0}.stage-submit-banner small,.stage-submit-banner b{display:block}.stage-submit-banner small{color:#66d5a6;font-size:9px;letter-spacing:.06em}.stage-submit-banner.variant small{color:#9c91ff}.stage-submit-banner b{margin-top:3px;overflow:hidden;color:#dce5f4;font-size:11px;text-overflow:ellipsis;white-space:nowrap}.stage-submit-banner .primary-action{flex:0 0 auto;justify-content:center;min-width:150px}
 .agent-panel{min-width:0;min-height:0;background:var(--panel);border-left:1px solid var(--line);display:grid;grid-template-rows:58px minmax(0,1fr) auto 142px}.agent-header{display:flex;align-items:center;gap:9px;padding:0 12px;border-bottom:1px solid var(--line)}.agent-avatar,.mini-avatar{display:grid;place-items:center;border-radius:10px;color:white;background:linear-gradient(135deg,#7a65ff,#4d7cff)}.agent-avatar{width:34px;height:34px}.agent-header>div:nth-child(2){flex:1;min-width:0}.agent-header b,.agent-header span{display:block}.agent-header b{font-size:12px}.agent-header span{max-width:235px;margin-top:3px;overflow:hidden;color:#7f8ea5;font-size:9px;text-overflow:ellipsis;white-space:nowrap}.agent-header span i{display:inline-block;width:6px;height:6px;margin-right:5px;border-radius:50%;background:#66748a}.agent-header span.ready i{background:#51d39a;box-shadow:0 0 7px rgba(81,211,154,.45)}.agent-header span.setup_required i{background:#e8aa52}.agent-header span.error i{background:#ff7184}.chat-list{min-height:0;overflow-x:hidden;overflow-y:auto;overscroll-behavior:contain;scrollbar-gutter:stable;padding:14px 12px}.chat-message{display:flex;gap:8px;margin-bottom:13px}.chat-message.user{justify-content:flex-end}.mini-avatar{width:24px;height:24px;flex:0 0 24px;font-size:10px}.message-bubble{max-width:88%;min-width:0;padding:9px 10px;border-radius:4px 11px 11px 11px;background:#182236;color:#c5d0df;font-size:11px;line-height:1.65;white-space:pre-wrap;overflow-wrap:anywhere}.message-bubble.runtime-message{border:1px solid #59492e;background:#211c16}.chat-message.assistant .message-bubble{white-space:normal}.chat-message.user .message-bubble{background:#4c43a2;color:white;border-radius:11px 4px 11px 11px}.message-bubble small{display:block;margin-top:7px;padding-top:6px;border-top:1px solid rgba(255,255,255,.08);color:#7f8da2;font-size:9px}.agent-observations{margin-top:8px;padding-top:7px;border-top:1px solid rgba(255,255,255,.08)}.agent-observations summary{color:#9c94ff;font-size:9px;cursor:pointer}.agent-observations>div{display:flex;align-items:flex-start;gap:6px;margin-top:6px}.agent-observations>div>span{color:#718099;font-size:8px}.agent-observations>div>span.completed,.agent-observations>div>span.passed{color:#54d59d}.agent-observations>div>span.attention{color:#efb35c}.agent-observations p{margin:0}.agent-observations p b,.agent-observations p small{display:block;margin:0;padding:0;border:0;font-size:9px}.agent-observations p small{margin-top:1px;color:#6f7d91}.assistant-markdown :deep(p){margin:0 0 8px}.assistant-markdown :deep(p:last-child){margin-bottom:0}.assistant-markdown :deep(ul),.assistant-markdown :deep(ol){margin:7px 0;padding-left:20px}.assistant-markdown :deep(h1),.assistant-markdown :deep(h2),.assistant-markdown :deep(h3){margin:12px 0 7px;color:#eef3fb;font-size:13px}.assistant-markdown :deep(code:not(pre code)){padding:2px 5px;border-radius:4px;color:#9fe0c2;background:#0b1321}.assistant-markdown :deep(.code-block-wrapper){margin:9px 0;border:1px solid #2b3850;border-radius:7px;background:#080f1b;overflow:hidden}.assistant-markdown :deep(.code-toolbar){display:flex;align-items:center;justify-content:space-between;gap:4px;padding:5px 7px;border-bottom:1px solid #273349;background:#111a29}.assistant-markdown :deep(.code-lang-tag){color:#8998ae;font-size:9px}.assistant-markdown :deep(.code-toolbar-actions){display:flex;gap:3px}.assistant-markdown :deep(.code-toolbar-btn){width:auto;height:auto;padding:3px 5px;border:0;border-radius:4px;color:#9ba9bd;background:#1b273a;font-size:8px;cursor:pointer}.assistant-markdown :deep(.code-toolbar-btn:hover){color:#fff;background:#34425b}.assistant-markdown :deep(pre){margin:0;padding:9px;overflow:auto;color:#c9d6e7;font:10px/1.55 'Cascadia Code',Consolas,monospace;white-space:pre}.typing{display:flex;gap:4px;padding:12px}.typing i{width:5px;height:5px;border-radius:50%;background:#8f83ff;animation:blink 1s infinite}.typing i:nth-child(2){animation-delay:.16s}.typing i:nth-child(3){animation-delay:.32s}@keyframes blink{50%{opacity:.25;transform:translateY(-2px)}}
 .tool-calls-inline{display:flex;flex-wrap:wrap;gap:5px;margin-bottom:8px;padding-bottom:7px;border-bottom:1px solid rgba(255,255,255,.06)}.tool-call-chip{display:inline-flex;align-items:center;gap:5px;padding:4px 8px;border-radius:6px;font-size:10px;background:#1a2438;border:1px solid #2b3850;color:#a9b6ca}.tool-call-chip.running{border-color:#5b4fc4;color:#c5bfff;background:#1e1850}.tool-call-chip.completed{border-color:#265443;color:#62d4a5;background:#0f2620}.tool-call-icon{font-size:11px}.tool-call-name{font-weight:650;color:#c9d4e8}.tool-call-arg{color:#7889a5;font-family:'Cascadia Code',Consolas,monospace;font-size:9px;margin-left:2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:180px}.quick-prompts{display:flex;flex-wrap:wrap;gap:5px;padding:7px 10px}.quick-prompts button{padding:5px 7px;border:1px solid #2a3850;border-radius:12px;color:#8998ae;background:#101a2a;font-size:9px;cursor:pointer}.quick-prompts button:hover{color:#c7c1ff;border-color:#6156bb}.quick-prompts .setup-model-button{width:100%;border-color:#6758d7;color:#c9c3ff;background:#282252}.agent-composer{margin:0 10px 10px;padding:8px;border:1px solid #34425b;border-radius:9px;background:#0a111e}.agent-composer:focus-within{border-color:#6c5fe7}.assistant-mode-switch{display:flex!important;justify-content:flex-start!important;gap:3px;margin:-2px 0 6px}.assistant-mode-switch button{width:auto!important;height:23px!important;padding:0 9px!important;border:1px solid #2c3950!important;border-radius:6px!important;color:#7f8da3!important;background:transparent!important;font-size:9px!important}.assistant-mode-switch button.active{color:#fff!important;border-color:#6658e9!important;background:#332c79!important}.agent-composer textarea{width:100%;resize:none;border:0;outline:0;color:#dce5f2;background:transparent;font:11px/1.5 inherit}.agent-composer textarea:disabled{color:#66748a;cursor:not-allowed}.agent-composer>div{display:flex;align-items:center;justify-content:space-between}.agent-composer span{color:#56647a;font-size:9px}.agent-composer button{width:27px;height:27px;border:0;border-radius:7px;color:white;background:#6658e9;cursor:pointer}.agent-composer button:disabled{opacity:.4}
-.dialog-title{display:flex;flex-direction:column}.dialog-title span{color:#7b6eff;font-size:11px}.dialog-title b{font-size:18px;margin-top:4px}.defense-form>p,.repair-form p{color:#6c7789;font-size:13px}.defense-form label{display:block;margin:15px 0}.defense-form label>span{display:block;margin-bottom:7px;font-size:13px;font-weight:600}.dialog-submit{margin-top:12px;margin-left:auto}.verified-report{text-align:center;padding:25px}.score-ring{width:95px;height:95px;display:grid;place-items:center;margin:auto;border:7px solid #59d7a3;border-radius:50%;color:#30b981;font-size:28px;font-weight:900}.score-ring.low{border-color:#e6a817;color:#b8860b}
+.dialog-title{display:flex;flex-direction:column}.dialog-title span{color:#7b6eff;font-size:11px}.dialog-title b{font-size:18px;margin-top:4px}.defense-form>p,.repair-form p{color:#6c7789;font-size:13px}.defense-form label{display:block;margin:15px 0}.defense-form label>span{display:block;margin-bottom:7px;font-size:13px;font-weight:600}.dialog-submit{margin-top:12px}.repair-actions{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:8px}.repair-actions .dialog-submit{margin-left:0}.verified-report{text-align:center;padding:25px}.score-ring{width:95px;height:95px;display:grid;place-items:center;margin:auto;border:7px solid #59d7a3;border-radius:50%;color:#30b981;font-size:28px;font-weight:900}.score-ring.low{border-color:#e6a817;color:#b8860b}
 @media(max-width:1200px){.capability-progress{grid-template-columns:minmax(500px,1fr) 180px}.flow-title{display:none}.flow-step{grid-template-columns:30px minmax(0,1fr)}.flow-step em{display:none}.workbench.layout-standard{grid-template-columns:46px 240px 5px minmax(430px,1fr) 290px}.project-heading span,.environment-pill{display:none}}@media(max-width:980px){.capability-progress{grid-template-columns:minmax(430px,1fr) 165px;gap:8px;padding-inline:8px}.flow-copy small{display:none}.workbench.layout-standard{grid-template-columns:46px 230px 5px minmax(430px,1fr)}.workbench.layout-standard .agent-panel{display:none}.layout-switcher{display:none}}
 .test-case-list{grid-column:2;margin:7px 0 1px;padding:5px 0 2px;border-top:1px solid rgba(255,255,255,.08);list-style:none}.test-case-list li{display:flex;gap:7px;padding:5px 0;color:#ff9aa8}.test-case-list li.passed{color:#62d4a5}.test-case-list li>span{width:14px;flex:0 0 14px;font-size:12px;line-height:1.5}.test-case-content{flex:1;min-width:0}.test-case-header{display:flex;align-items:center;justify-content:space-between;gap:6px}.test-case-header b{font-size:10px;color:#c5cfdd}.test-case-header b em{display:inline-block;margin-left:4px;padding:1px 5px;border-radius:4px;color:#ffc0c8;background:#4a2028;font-size:8px;font-style:normal}.test-duration{color:#68768c!important;font-size:8px!important;margin:0!important;padding:0!important;border:0!important}.test-detail{display:block;margin-top:3px;color:#7f8da2;font-size:9px;line-height:1.45}.test-debug-info{margin-top:6px;padding:7px 8px;border:1px solid #2a3850;border-radius:6px;background:#0a111e}.debug-row{margin:3px 0}.debug-row:first-child{margin-top:0}.debug-label{display:inline-block;width:68px;color:#8998ae;font-size:8px;font-weight:600}.debug-row code{display:inline-block;max-width:100%;padding:3px 6px;border-radius:4px;background:#131d2e;color:#bfcbda;font:9px/1.5 'Cascadia Code',Consolas,monospace;white-space:pre-wrap;word-break:break-all;overflow-wrap:anywhere}.debug-row.expected code{color:#57d9a1;background:#0f2620}.debug-row.actual code{color:#ff9aa8;background:#260f14}.test-case-list small.next-action,.test-case-content>small.next-action{margin-top:4px;color:#c8bfff;font-size:9px;display:block}.check-result-item{display:grid!important;grid-template-columns:12px minmax(0,1fr);align-items:start}
 .explorer-context-menu{position:fixed;z-index:5000;width:250px;padding:6px;border:1px solid #354157;border-radius:8px;background:#171c26;box-shadow:0 14px 36px rgba(0,0,0,.5)}.explorer-context-menu button{width:100%;height:31px;padding:0 10px;display:flex;align-items:center;justify-content:space-between;border:0;border-radius:5px;color:#d1d7e2;background:transparent;font-size:12px;text-align:left;cursor:pointer}.explorer-context-menu button:hover:not(:disabled){color:#fff;background:#293244}.explorer-context-menu button.danger{color:#ff9aa8}.explorer-context-menu button:disabled{color:#5f6878;cursor:not-allowed}.explorer-context-menu kbd{padding:2px 5px;border:1px solid #3a4352;border-radius:4px;color:#929baa;background:#202632;font:10px 'Cascadia Code',Consolas,monospace}.menu-separator{height:1px;margin:5px -6px;background:#343b48}
@@ -1949,6 +2061,7 @@ button { font:inherit; }
 .review-points.hit{color:#57d9a1;background:#0f2620}
 .review-points.miss{color:#ff9aa8;background:#260f14}
 .review-tip{text-align:center;color:#68768c;font-size:11px;margin:0;padding:8px}
+.repair-review-card{padding:14px;border:1px solid #35445d;border-radius:9px;background:#0e1726}.repair-review-heading{display:flex;align-items:center;justify-content:space-between;gap:12px}.repair-review-heading small,.repair-review-heading b{display:block}.repair-review-heading small{color:#8391a7;font-size:10px}.repair-review-heading b{margin-top:3px;color:#dbe4f2;font-size:13px}.repair-review-heading>span{color:#65d6a6;font-size:20px;font-weight:800}.repair-score-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin:12px 0}.repair-score-grid>div{padding:9px;border-radius:6px;background:#111f31}.repair-score-grid small,.repair-score-grid b{display:block}.repair-score-grid small{color:#74839a;font-size:9px}.repair-score-grid b{margin-top:4px;color:#cdd7e6;font-size:12px}.repair-review-card p{margin:7px 0 0;color:#9eacc0;font-size:10px;line-height:1.6}.repair-review-card p b{color:#cbd6e5}
 .review-next-action{align-self:flex-end;justify-content:center;min-width:190px}
 .knowledge-detail-loading{text-align:center;padding:40px;color:#8693a8}
 .knowledge-detail-loading .el-icon{font-size:36px;margin-bottom:12px}

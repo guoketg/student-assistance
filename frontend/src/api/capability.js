@@ -3,6 +3,9 @@ import request from './request'
 export const startCapabilitySession = (exerciseId, forceNew = false) =>
   request.post('/capability/sessions', { exercise_id: exerciseId, force_new: forceNew })
 
+export const getCapabilitySession = (sessionId) =>
+  request.get(`/capability/sessions/${sessionId}`)
+
 export const recordCapabilityEvents = (sessionId, events) =>
   request.post(`/capability/sessions/${sessionId}/events`, { events })
 

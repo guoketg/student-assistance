@@ -1,12 +1,12 @@
 <template>
   <div class="code-runner-page">
-    <!-- Header -->
     <div class="runner-header">
-      <el-page-header @back="goBack">
-        <template #content>
-          <span>代码运行器</span>
-        </template>
-      </el-page-header>
+      <button type="button" class="runner-back" @click="goBack"><el-icon><ArrowLeft /></el-icon>返回</button>
+      <div class="runner-heading">
+        <span>QUICK CODE RUNNER</span>
+        <h1>代码运行器</h1>
+      </div>
+      <div class="runner-language">{{ LANG_LABELS[language] || 'Python' }}</div>
     </div>
 
     <el-row :gutter="16" class="runner-body">
@@ -15,7 +15,7 @@
         <el-card shadow="hover" class="editor-panel">
           <template #header>
             <div style="display:flex;justify-content:space-between;align-items:center">
-              <span><el-icon><Edit /></el-icon> 代码编辑区 ({{ LANG_LABELS[language] || 'Python' }})</span>
+              <span><el-icon><Edit /></el-icon> 代码编辑区</span>
               <div style="display:flex;gap:8px">
                 <el-button type="primary" @click="runCode" :loading="running">
                   <el-icon><VideoPlay /></el-icon> 运行
@@ -186,12 +186,28 @@ function goBack() {
   height: 100%;
   min-height: 0;
   flex-direction: column;
-  max-width: 1400px;
+  max-width: 1480px;
   margin: 0 auto;
+  padding: 14px 16px 18px;
 }
 .runner-header {
+  display: grid;
+  grid-template-columns: 110px 1fr 110px;
+  align-items: center;
+  min-height: 58px;
   margin-bottom: 12px;
+  padding: 8px 12px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: rgba(255,255,255,.9);
+  box-shadow: var(--shadow-sm);
 }
+.runner-back { display: flex; align-items: center; gap: 5px; width: fit-content; padding: 8px 10px; border: 0; color: var(--ink-600); background: transparent; cursor: pointer; }
+.runner-back:hover { color: var(--primary); }
+.runner-heading { text-align: center; }
+.runner-heading span { color: var(--primary); font-size: 8px; font-weight: 800; letter-spacing: .15em; }
+.runner-heading h1 { margin: 3px 0 0; color: var(--ink-950); font-size: 16px; }
+.runner-language { justify-self: end; padding: 6px 10px; border-radius: 999px; color: var(--primary); background: #eef0fc; font-size: 10px; font-weight: 700; }
 .runner-body {
   flex: 1;
   min-height: 0;
@@ -213,14 +229,14 @@ function goBack() {
   height: 100%;
   min-height: 350px;
   border: 1px solid #e0e0e0;
-  border-radius: 6px;
-  padding: 14px 16px;
+  border-radius: 12px;
+  padding: 18px;
   font-family: 'Cascadia Code', 'Fira Code', 'Consolas', 'Monaco', monospace;
   font-size: 14px;
   line-height: 1.6;
   resize: none;
   outline: none;
-  background: #1e1e1e;
+  background: #151c2e;
   color: #d4d4d4;
   tab-size: 4;
 }
@@ -290,5 +306,12 @@ function goBack() {
   background: #fef0f0;
   color: #F56C6C;
   border: 1px solid #fde2e2;
+}
+@media (max-width: 900px) {
+  .code-runner-page { height: auto; min-height: 100%; }
+  .runner-body > :deep(.el-col) { height: auto; }
+  .runner-body { display: grid; gap: 14px; }
+  .runner-header { grid-template-columns: auto 1fr auto; }
+  .editor-panel, .output-panel { min-height: 430px; }
 }
 </style>

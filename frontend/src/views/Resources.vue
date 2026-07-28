@@ -1,22 +1,33 @@
 <template>
   <div class="resources-page">
+    <PageHero
+      eyebrow="RESOURCE LIBRARY"
+      title="学习资源"
+      description="工程教程与个人电子书集中管理。先沿项目路径实践，再用资料补充关键概念。"
+      icon="Collection"
+    >
+      <template #meta>
+        <el-tag effect="plain">12 个递进项目</el-tag>
+        <el-tag type="success" effect="plain">{{ pdfs.length }} 本电子书</el-tag>
+      </template>
+      <template #actions>
+        <el-button type="primary" @click="$router.push('/learning-path')">进入学习路径</el-button>
+      </template>
+    </PageHero>
     <div class="resources-layout">
-      <!-- 左侧：项目制教程库 -->
       <div class="resources-main">
-        <div style="margin-bottom:20px">
-          <h2 style="margin:0 0 8px;font-size:20px;color:#1a1a2e">📖 项目制 Agent 工程实战</h2>
-          <p style="margin:0;color:#909399;font-size:14px">12 个递进项目，从第一段对话到端到端客服 Agent。在<a href="/learning-path" style="color:#409EFF">学习路径</a>中按顺序学习。</p>
+        <div class="resources-section-heading">
+          <div><span>PROJECT TUTORIALS</span><h2>项目制 Agent 工程实战</h2></div>
+          <p>从第一段对话到端到端客服 Agent</p>
         </div>
-        <el-row :gutter="16">
-          <el-col :span="8" v-for="track in tutorialTracks" :key="track.name">
-            <el-card shadow="hover" style="cursor:pointer;margin-bottom:12px;height:100%" @click="$router.push('/learning-path')">
-              <div style="font-size:20px;margin-bottom:4px">{{ track.stage }}</div>
-              <h4 style="margin:0 0 6px;font-size:15px;color:#1a1a2e">{{ track.name }}</h4>
-              <p style="color:#909399;font-size:12px;margin:0 0 6px">{{ track.desc }}</p>
-              <el-tag size="small" type="primary">{{ track.count }} 个项目</el-tag>
-            </el-card>
-          </el-col>
-        </el-row>
+        <div class="tutorial-grid">
+          <button v-for="track in tutorialTracks" :key="track.name" type="button" class="tutorial-card" @click="$router.push('/learning-path')">
+            <span class="track-number">{{ track.stage }}</span>
+            <h3>{{ track.name }}</h3>
+            <p>{{ track.desc }}</p>
+            <div><span>{{ track.count }} 个项目</span><i>→</i></div>
+          </button>
+        </div>
       </div>
 
       <!-- 右侧：PDF电子书 -->
@@ -108,6 +119,7 @@ import { useRouter } from 'vue-router'
 import { uploadPdf, getPdfList, getPdfUrl, deletePdf, batchDeletePdfs } from '../api/resource'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { recordStudyVisit } from '../api/learning'
+import PageHero from '../components/PageHero.vue'
 
 const router = useRouter()
 
@@ -546,8 +558,20 @@ async function genImage(btn, pid) {
   flex: 1;
   min-width: 0;
 }
+.resources-section-heading { display: flex; align-items: end; justify-content: space-between; margin: 3px 2px 14px; }
+.resources-section-heading span { color: var(--primary); font-size: 8px; font-weight: 800; letter-spacing: .16em; }
+.resources-section-heading h2 { margin: 5px 0 0; color: var(--ink-950); font-size: 18px; }
+.resources-section-heading p { margin: 0 0 2px; color: var(--ink-400); font-size: 10px; }
+.tutorial-grid { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 13px; }
+.tutorial-card { position: relative; min-height: 176px; padding: 20px; overflow: hidden; border: 1px solid var(--line); border-radius: 16px; text-align: left; background: rgba(255,255,255,.94); box-shadow: var(--shadow-sm); cursor: pointer; transition: .2s ease; }
+.tutorial-card:hover { border-color: #c9d0ef; box-shadow: 0 13px 28px rgba(30,45,84,.09); transform: translateY(-2px); }
+.track-number { color: var(--primary); font: 650 24px/1 Georgia,serif; }
+.tutorial-card h3 { max-width: 84%; margin: 13px 0 7px; color: var(--ink-950); font-size: 15px; }
+.tutorial-card p { margin: 0; color: var(--ink-400); font-size: 11px; line-height: 1.6; }
+.tutorial-card > div { display: flex; align-items: center; justify-content: space-between; margin-top: 18px; color: var(--primary); font-size: 10px; font-weight: 700; }
+.tutorial-card > div i { color: #c7cedd; font-size: 15px; font-style: normal; }
 .resources-pdf-sidebar {
-  width: 300px;
+  width: 380px;
   flex-shrink: 0;
   position: sticky;
   top: 20px;
@@ -612,9 +636,9 @@ async function genImage(btn, pid) {
   margin-top: 6px;
 }
 .pdf-actions .el-button {
-  font-size: 12px;
-  padding: 2px 8px;
-  height: 26px;
+  min-height: 28px;
+  padding: 3px 7px !important;
+  font-size: 10px;
 }
 
 /* 隐藏文件输入框（兼容所有浏览器的安全策略） */
@@ -625,6 +649,16 @@ async function genImage(btn, pid) {
   opacity: 0;
   overflow: hidden;
   z-index: -1;
+}
+@media (max-width: 1080px) {
+  .resources-layout { display: block; }
+  .resources-pdf-sidebar { position: static; width: 100%; max-height: none; margin-top: 18px; }
+}
+@media (max-width: 620px) {
+  .tutorial-grid { grid-template-columns: 1fr; }
+  .resources-section-heading p { display: none; }
+  .pdf-item { align-items: flex-start; }
+  .pdf-actions { flex-wrap: wrap; }
 }
 
 </style>

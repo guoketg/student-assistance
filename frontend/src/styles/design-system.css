@@ -54,8 +54,9 @@ button, input, textarea, select { font: inherit; }
   border-radius: var(--radius-md) !important;
   background: rgba(255, 255, 255, .94) !important;
   box-shadow: var(--shadow-sm) !important;
+  transition: border-color .2s ease, box-shadow .2s ease, transform .2s ease;
 }
-.el-card:hover { box-shadow: 0 12px 34px rgba(30, 45, 84, .1) !important; }
+.el-card:hover { border-color: #d5dbec !important; box-shadow: 0 12px 34px rgba(30, 45, 84, .1) !important; }
 .el-card__header { padding: 18px 20px !important; border-bottom-color: #edf0f6 !important; }
 .el-card__body { padding: 20px !important; }
 
@@ -86,14 +87,25 @@ button, input, textarea, select { font: inherit; }
 }
 
 .el-tag { border-radius: 999px !important; font-weight: 600; }
+.el-form-item__label { color: var(--ink-600) !important; font-size: 12px !important; font-weight: 650; }
+.el-radio-button__inner { font-weight: 600 !important; }
+.el-checkbox.is-bordered { background: #fff; transition: border-color .18s, background .18s; }
+.el-checkbox.is-bordered:hover { border-color: #b9c2e8; background: #f8f9ff; }
 .el-tabs__item { color: var(--ink-600); font-weight: 650 !important; }
 .el-tabs__item.is-active { color: var(--primary) !important; }
 .el-tabs__active-bar { height: 3px !important; border-radius: 999px; background: var(--coral) !important; }
 .el-table { --el-table-header-bg-color: #f6f8fc; --el-table-row-hover-bg-color: #f5f7ff; border-radius: 12px; }
 .el-dialog { border-radius: 20px !important; box-shadow: var(--shadow-md) !important; }
-.el-empty__description p { color: var(--ink-400); }
+.el-empty { padding-block: 36px !important; }
+.el-empty__description p { color: var(--ink-400); font-size: 12px; }
+.el-empty__image { opacity: .72; filter: saturate(.72); }
 .el-progress-bar__outer { background: #edf0f7 !important; }
 .el-progress-bar__inner { background: linear-gradient(90deg, var(--primary), var(--sky)) !important; }
+.el-alert { border: 1px solid transparent; }
+.el-alert--info { border-color: #dce3f7; background: #f4f6ff !important; }
+.el-dialog__header { padding: 22px 24px 14px !important; }
+.el-dialog__body { padding: 16px 24px 24px !important; }
+.el-message-box { border-radius: 18px !important; }
 
 /* Shared tutorial code blocks: language at top-left, copy action at top-right. */
 .code-block-wrapper { position: relative; margin: 18px 0; overflow: hidden; border: 1px solid #29334c; border-radius: 12px; background: #12192a; box-shadow: 0 10px 26px rgba(20, 29, 52, .12); }
@@ -130,6 +142,15 @@ button, input, textarea, select { font: inherit; }
   width: 100%;
   max-width: 1480px !important;
   margin: 0 auto;
+}
+
+.diagnosis-page,
+.report-page,
+.error-book-page,
+.analytics-page,
+.profile-page,
+.history-page {
+  max-width: 1180px !important;
 }
 
 .page-title {
@@ -177,13 +198,14 @@ button, input, textarea, select { font: inherit; }
 .main-content .batch-toolbar { border: 1px solid var(--line); border-radius: 12px !important; background: #fff !important; }
 .main-content .error-analysis { border-left-color: var(--primary) !important; border-radius: 10px !important; background: #f1f3ff !important; }
 
-.main-content .module-select-page { max-width: 1080px !important; padding: 10px 0 30px !important; }
+.main-content .module-select-page { max-width: 1120px !important; padding: 4px 0 30px !important; }
 .main-content .module-grid { display: grid !important; grid-template-columns: repeat(2, minmax(0,1fr)); gap: 15px !important; }
-.main-content .module-card { padding: 22px !important; border: 1px solid var(--line) !important; border-radius: 16px !important; background: #fff !important; box-shadow: var(--shadow-sm); }
+.main-content .module-card { border: 1px solid var(--line) !important; border-radius: 16px !important; background: #fff !important; box-shadow: var(--shadow-sm); }
 .main-content .module-card:hover { border-color: #c4cbef !important; box-shadow: 0 14px 30px rgba(30,45,84,.1) !important; transform: translateY(-2px); }
-.main-content .module-card:nth-child(3n+1) { border-top: 3px solid var(--primary) !important; }
-.main-content .module-card:nth-child(3n+2) { border-top: 3px solid var(--coral) !important; }
-.main-content .module-card:nth-child(3n) { border-top: 3px solid var(--sky) !important; }
+.main-content .module-card:nth-child(4n+1) { border-top: 3px solid var(--primary) !important; }
+.main-content .module-card:nth-child(4n+2) { border-top: 3px solid var(--coral) !important; }
+.main-content .module-card:nth-child(4n+3) { border-top: 3px solid var(--sky) !important; }
+.main-content .module-card:nth-child(4n) { border-top: 3px solid var(--mint) !important; }
 
 .main-content .qa-page { height: calc(100vh - 108px) !important; }
 .main-content .qa-layout { gap: 18px !important; }
@@ -199,7 +221,7 @@ button, input, textarea, select { font: inherit; }
 .main-content .history-item:hover { background: #f1f3ff !important; }
 
 .main-content .resources-layout { gap: 18px !important; }
-.main-content .resources-pdf-sidebar { width: 320px !important; }
+.main-content .resources-pdf-sidebar { width: 390px !important; }
 .main-content .pdf-item { margin: 5px 0; padding: 10px !important; border: 1px solid transparent !important; border-radius: 11px; }
 .main-content .pdf-item:hover { border-color: var(--line) !important; background: #f7f8ff !important; }
 .main-content .pdf-item.is-selected { border-color: #f2c8bf !important; background: #fff5f2 !important; }
@@ -231,6 +253,15 @@ button, input, textarea, select { font: inherit; }
   .main-content .task-body { flex-direction: column; overflow: visible !important; }
   .main-content .task-sidebar { width: 100% !important; max-height: 330px; border-right: 0 !important; border-bottom: 1px solid var(--line); }
   .main-content .task-main { padding: 28px 18px !important; }
+}
+
+@media (max-width: 560px) {
+  .el-card__header { padding: 15px 16px !important; }
+  .el-card__body { padding: 15px !important; }
+  .el-form-item { margin-bottom: 17px !important; }
+  .el-button { padding-inline: 13px !important; }
+  .el-dialog__header { padding: 18px 17px 12px !important; }
+  .el-dialog__body { padding: 12px 17px 19px !important; }
 }
 
 @media (prefers-reduced-motion: reduce) {

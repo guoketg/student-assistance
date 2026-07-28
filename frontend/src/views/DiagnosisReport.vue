@@ -1,9 +1,18 @@
 <template>
   <div class="report-page">
-    <el-button @click="$router.back()" style="margin-bottom:16px"><el-icon><ArrowLeft /></el-icon> 返回</el-button>
+    <PageHero
+      eyebrow="ASSESSMENT REPORT"
+      :title="report ? `学情自测报告 #${report.session_id}` : '学情自测报告'"
+      description="从知识掌握、能力维度和薄弱环节三个角度回看本次测评。"
+      icon="DataAnalysis"
+      compact
+    >
+      <template #actions>
+        <el-button @click="$router.back()"><el-icon><ArrowLeft /></el-icon>返回</el-button>
+        <el-button type="primary" @click="$router.push('/diagnosis')">再次测评</el-button>
+      </template>
+    </PageHero>
     <el-card v-if="report" shadow="hover" v-loading="loading">
-      <template #header><div class="page-title"><el-icon><DataAnalysis /></el-icon> 学情自测报告 #{{ report.session_id }}</div></template>
-
       <el-descriptions :column="3" border style="margin-bottom:24px">
         <el-descriptions-item label="测评得分">{{ report.score }}/{{ report.total }}</el-descriptions-item>
         <el-descriptions-item label="正确率">
@@ -68,6 +77,7 @@
 import { ref, onMounted } from 'vue'
 import { useRoute } from 'vue-router'
 import { useDiagnosisStore } from '../stores/diagnosis'
+import PageHero from '../components/PageHero.vue'
 
 const route = useRoute()
 const store = useDiagnosisStore()
@@ -93,4 +103,9 @@ function getProgressColor(mastery) {
 .k-name, .a-name { font-size: 14px; font-weight: 500; margin-bottom: 4px; }
 .k-comment, .a-comment { font-size: 12px; color: #909399; margin-top: 4px; }
 .suggestions li { padding: 6px 0; color: #606266; }
+.report-page { padding-bottom: 30px; }
+.report-page > .el-card :deep(.el-card__body) { padding: 24px !important; }
+@media (max-width: 720px) {
+  .report-page :deep(.el-descriptions__body .el-descriptions__table) { display: block; }
+}
 </style>

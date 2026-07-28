@@ -4,8 +4,8 @@
 系统才会把该练习标记为"能力已验证"。过程事件只用于形成学习证据，
 不会输出作弊概率，也不会单独作为惩罚依据。
 
-答辩评分由 AI 基于学生代码和回答进行实质性评审（非关键词匹配），
-AI 不可用时自动降级为关键词匹配兜底。
+答辩提交与 AI 评分相互解耦：学生完整作答后立即进入故障修复，
+AI 在后台基于学生代码和回答补充实质性评分与反馈（非关键词匹配）。
 """
 
 from __future__ import annotations
@@ -18,7 +18,7 @@ import os
 import re
 import subprocess
 import tempfile
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -71,6 +71,15 @@ def _session_dict(row) -> dict:
     ):
         data[column.removesuffix("_json")] = _loads(data.pop(column, None), default)
     data["verified"] = bool(data.get("verified"))
+    answers = data.get("defense_answers", [])
+    if not answers:
+        data["defense_grading_status"] = "not_started"
+    elif all(item.get("graded_by") == "ai" for item in answers):
+        data["defense_grading_status"] = "completed"
+    elif any(item.get("grading_status") == "grading" for item in answers):
+        data["defense_grading_status"] = "grading"
+    else:
+        data["defense_grading_status"] = "pending"
     return data
 
 
@@ -646,35 +655,180 @@ def _fallback_reference_answer(question: dict, identifiers: list[str]) -> str:
 
 
 async def submit_defense(user_id: int, session_id: int, answers: list[dict], ai_usage: str) -> dict:
-    """提交答辩回答。使用 AI 对每个回答进行实质性评审，AI 不可用时降级为关键词匹配。
-
-    相比旧版关键词匹配，AI 评审的改进：
-    - 真正读懂学生回答，而非机械化查找关键词
-    - 给出具体改进建议（feedback），而非仅显示「命中/遗漏」
-    - 评分反映理解深度，而非凑字数 + 碰关键词
-
-    3 个问题的 AI 评审并行执行，总耗时 ≈ max(单题耗时) 而非 sum(单题耗时)。
-    """
+    """保存完整答辩并立即解锁故障修复，AI 评分由后台任务补齐。"""
     row = _owned_session(user_id, session_id)
     questions = _loads(row["defense_questions_json"], [])
     answer_map = {str(item.get("question_id")): str(item.get("answer", "")) for item in answers}
+
+    if not questions:
+        raise ValueError("当前答辩没有可评分的问题，请重新进入能力验证")
+    missing_answers = [
+        question.get("id")
+        for question in questions
+        if not answer_map.get(str(question.get("id")), "").strip()
+    ]
+    if missing_answers:
+        raise ValueError(f"请先完整回答全部 {len(questions)} 道题后再提交评分")
+
+    pending_details = [
+        {
+            "question_id": question.get("id"),
+            "prompt": question.get("prompt"),
+            "answer": answer_map.get(str(question.get("id")), "").strip(),
+            "score": None,
+            "hit_points": [],
+            "missing_points": [],
+            "feedback": "",
+            "graded_by": "",
+            "grading_status": "pending",
+            "reference_answer": "",
+        }
+        for question in questions
+    ]
+
+    conn = get_db()
+    conn.execute(
+        """UPDATE capability_sessions
+           SET defense_answers_json = ?, defense_score = ?, ai_usage = ?, status = ?
+           WHERE id = ? AND user_id = ?""",
+        (
+            json.dumps(pending_details, ensure_ascii=False),
+            0,
+            ai_usage[:40],
+            "repair_pending",
+            session_id,
+            user_id,
+        ),
+    )
+    conn.execute(
+        "INSERT INTO capability_events (session_id, user_id, event_type, payload_json) VALUES (?, ?, 'defense_submit', ?)",
+        (
+            session_id,
+            user_id,
+            json.dumps(
+                {"submitted": True, "grading_status": "pending"},
+                ensure_ascii=False,
+            ),
+        ),
+    )
+    conn.commit()
+    updated = conn.execute("SELECT * FROM capability_sessions WHERE id = ?", (session_id,)).fetchone()
+    conn.close()
+    data = _session_dict(updated)
+    data["defense_passed"] = True
+    data["defense_met_standard"] = None
+    data["review_items"] = []
+    data["reference_cached"] = False
+    return data
+
+
+def defense_grading_pending(data: dict) -> bool:
+    """判断答辩是否应启动或恢复后台 AI 评分。"""
+    if data.get("status") in ("coding", "defense_pending", "skipped"):
+        return False
+    grading_status = data.get("defense_grading_status")
+    answers = data.get("defense_answers", [])
+    now = datetime.now()
+    if grading_status == "pending":
+        retry_times = []
+        for item in answers:
+            try:
+                retry_times.append(datetime.fromisoformat(str(item.get("grading_retry_after", ""))))
+            except (TypeError, ValueError):
+                continue
+        return not retry_times or max(retry_times) <= now
+    if grading_status == "grading":
+        started_times = []
+        for item in answers:
+            try:
+                started_times.append(datetime.fromisoformat(str(item.get("grading_started_at", ""))))
+            except (TypeError, ValueError):
+                continue
+        # 服务在评分过程中重启时，超过五分钟自动恢复任务。
+        return not started_times or min(started_times) <= now - timedelta(minutes=5)
+    return False
+
+
+def _refresh_report_after_defense_grade(conn, row, score: int, details: list[dict]) -> None:
+    """若学生已经继续完成后续步骤，同步刷新报告中的答辩分和总分。"""
+    report = _loads(row["report_json"], {})
+    if not report:
+        return
+    dimensions = dict(report.get("dimensions", {}))
+    dimensions["原理理解"] = score
+    report["dimensions"] = dimensions
+    report["defense_evidence"] = details
+
+    code_score = float(row["code_score"] or 0)
+    repair_score = float(row["repair_score"] or 0)
+    process_score = float(row["process_score"] or 0)
+    if "variant_evidence" in report:
+        variant_score = float(row["variant_score"] or 0)
+        total_score = round(
+            code_score * 0.20 + score * 0.20 + repair_score * 0.30
+            + variant_score * 0.20 + process_score * 0.10
+        )
+    else:
+        total_score = round(
+            code_score * 0.25 + score * 0.25 + repair_score * 0.40 + process_score * 0.10
+        )
+    report["total_score"] = total_score
+    conn.execute(
+        """UPDATE capability_sessions SET total_score = ?, report_json = ?
+           WHERE id = ? AND user_id = ?""",
+        (total_score, json.dumps(report, ensure_ascii=False), row["id"], row["user_id"]),
+    )
+
+
+async def grade_defense_answers(user_id: int, session_id: int) -> None:
+    """后台并行完成三道答辩题的 AI 评分；失败后恢复为 pending 供轮询重试。"""
+    row = _owned_session(user_id, session_id)
+    data = _session_dict(row)
+    if data.get("defense_grading_status") in ("not_started", "completed"):
+        return
+    if not defense_grading_pending(data):
+        return
+
+    questions = data.get("defense_questions", [])
+    submitted = data.get("defense_answers", [])
+    answer_map = {
+        str(item.get("question_id")): str(item.get("answer", ""))
+        for item in submitted
+    }
+    if not questions or any(
+        not answer_map.get(str(question.get("id")), "").strip()
+        for question in questions
+    ):
+        return
+
+    grading_started_at = datetime.now().isoformat()
+    grading_details = [
+        {
+            **item,
+            "grading_status": "grading",
+            "grading_started_at": grading_started_at,
+            "grading_retry_after": "",
+        }
+        for item in submitted
+    ]
+    conn = get_db()
+    conn.execute(
+        """UPDATE capability_sessions SET defense_answers_json = ?
+           WHERE id = ? AND user_id = ?""",
+        (json.dumps(grading_details, ensure_ascii=False), session_id, user_id),
+    )
+    conn.commit()
+    conn.close()
+
     identifiers = _code_identifiers(row["original_code"] or "")
     code = row["original_code"] or ""
     exercise_id = str(row["exercise_id"] or "")
 
-    # 并行 AI 评审所有问题
     async def _eval_one(question: dict) -> dict:
-        answer = answer_map.get(question.get("id"), "")
-        try:
-            score, hits, missing, feedback, reference_answer = await _ai_evaluate_answer(
-                user_id, answer, question, identifiers, code, exercise_id,
-            )
-            graded_by = "ai"
-        except Exception:
-            score, hits, missing = _answer_score(answer, question, identifiers)
-            feedback = "⚠️ AI 评审暂时不可用（请确认已在个人中心配置 API Key），当前为关键词匹配评分，仅供参考。"
-            reference_answer = ""
-            graded_by = "keyword"
+        answer = answer_map.get(str(question.get("id")), "").strip()
+        score, hits, missing, feedback, reference_answer = await _ai_evaluate_answer(
+            user_id, answer, question, identifiers, code, exercise_id,
+        )
         if not reference_answer:
             reference_answer = _fallback_reference_answer(question, identifiers)
         return {
@@ -685,39 +839,77 @@ async def submit_defense(user_id: int, session_id: int, answers: list[dict], ai_
             "hit_points": hits,
             "missing_points": missing,
             "feedback": feedback,
-            "graded_by": graded_by,
+            "graded_by": "ai",
+            "grading_status": "completed",
             "reference_answer": reference_answer,
         }
 
-    details = list(await asyncio.gather(*(_eval_one(q) for q in questions)))
+    try:
+        details = list(await asyncio.gather(*(_eval_one(q) for q in questions)))
+    except Exception as exc:
+        logger.warning(
+            "Background AI defense grading failed for user=%s session=%s: %s",
+            user_id, session_id, exc,
+        )
+        retry_after = (datetime.now() + timedelta(seconds=30)).isoformat()
+        retry_details = [
+            {
+                **item,
+                "grading_status": "pending",
+                "grading_started_at": "",
+                "grading_retry_after": retry_after,
+            }
+            for item in submitted
+        ]
+        conn = get_db()
+        conn.execute(
+            """UPDATE capability_sessions SET defense_answers_json = ?
+               WHERE id = ? AND user_id = ?""",
+            (json.dumps(retry_details, ensure_ascii=False), session_id, user_id),
+        )
+        conn.execute(
+            """INSERT INTO capability_events
+               (session_id, user_id, event_type, payload_json)
+               VALUES (?, ?, 'defense_grade_retry', ?)""",
+            (session_id, user_id, json.dumps({"error": str(exc)[:300]}, ensure_ascii=False)),
+        )
+        conn.commit()
+        conn.close()
+        return
 
     score = round(sum(item["score"] for item in details) / max(len(details), 1))
-    passed = score >= 60 and all(item["answer"].strip() for item in details)
-    status = "repair_pending" if passed else "defense_pending"
+    met_standard = score >= 60
     conn = get_db()
+    latest = conn.execute(
+        "SELECT * FROM capability_sessions WHERE id = ? AND user_id = ?",
+        (session_id, user_id),
+    ).fetchone()
     conn.execute(
         """UPDATE capability_sessions
-           SET defense_answers_json = ?, defense_score = ?, ai_usage = ?, status = ?
+           SET defense_answers_json = ?, defense_score = ?
            WHERE id = ? AND user_id = ?""",
-        (json.dumps(details, ensure_ascii=False), score, ai_usage[:40], status, session_id, user_id),
+        (json.dumps(details, ensure_ascii=False), score, session_id, user_id),
     )
+    _refresh_report_after_defense_grade(conn, latest, score, details)
     conn.execute(
-        "INSERT INTO capability_events (session_id, user_id, event_type, payload_json) VALUES (?, ?, 'defense_submit', ?)",
-        (session_id, user_id, json.dumps({"score": score, "passed": passed}, ensure_ascii=False)),
+        """INSERT INTO capability_events
+           (session_id, user_id, event_type, payload_json)
+           VALUES (?, ?, 'defense_graded', ?)""",
+        (
+            session_id,
+            user_id,
+            json.dumps(
+                {"score": score, "met_standard": met_standard, "graded_by": "ai"},
+                ensure_ascii=False,
+            ),
+        ),
     )
     conn.commit()
-    updated = conn.execute("SELECT * FROM capability_sessions WHERE id = ?", (session_id,)).fetchone()
     conn.close()
-    data = _session_dict(updated)
-    data["defense_passed"] = passed
-    review = await get_session_review(user_id, session_id)
-    data["review_items"] = review["review_items"]
-    data["reference_cached"] = True
     record_mastery_evidence(
         user_id, row["knowledge_tag"], row["exercise_id"],
-        explanation_score=score, passed=passed,
+        explanation_score=score, passed=met_standard,
     )
-    return data
 
 
 def _process_evidence(conn, session_id: int, started_at: str, ai_usage: str) -> tuple[int, dict]:
@@ -808,6 +1000,11 @@ def _mark_learning_path_lab_complete(conn, user_id: int, exercise_id: str) -> No
 
 
 def submit_repair(user_id: int, session_id: int, code: str, explanation: str) -> dict:
+    """提交故障修复并评分。
+
+    测试与说明分数保留真实结果，但完整提交后即完成本阶段，不再用通过线
+    阻塞后续变式迁移。
+    """
     row = _owned_session(user_id, session_id)
     if row["status"] != "repair_pending":
         raise ValueError("请先通过代码答辩再进入故障修复")
@@ -815,28 +1012,13 @@ def submit_repair(user_id: int, session_id: int, code: str, explanation: str) ->
     evaluation = _judge_exercise_code(row["exercise_id"], code)
     explanation = explanation.strip()
     explanation_score = min(20, round(len(explanation) / 4))
-    repair_score = (80 if evaluation["passed"] else 0) + explanation_score
+    test_score = 80 if evaluation["passed"] else round(
+        80 * evaluation.get("passed_count", 0) / max(evaluation.get("total", 1), 1)
+    )
+    repair_score = test_score + explanation_score
     repair_passed = evaluation["passed"] and explanation_score >= 8
 
     conn = get_db()
-    if not repair_passed:
-        conn.execute(
-            """UPDATE capability_sessions SET repair_code = ?, repair_explanation = ?, repair_score = ?
-               WHERE id = ? AND user_id = ?""",
-            (code, explanation, repair_score, session_id, user_id),
-        )
-        conn.execute(
-            "INSERT INTO capability_events (session_id, user_id, event_type, payload_json) VALUES (?, ?, 'repair_submit', ?)",
-            (session_id, user_id, json.dumps({"passed": False, "score": repair_score}, ensure_ascii=False)),
-        )
-        conn.commit()
-        conn.close()
-        record_mastery_evidence(
-            user_id, row["knowledge_tag"], row["exercise_id"],
-            transfer_score=repair_score, passed=False,
-        )
-        return {"repair_passed": False, "repair_score": repair_score, "evaluation": evaluation}
-
     process_score, evidence = _process_evidence(conn, session_id, row["started_at"], row["ai_usage"] or "")
     code_score = 100
     defense_score = float(row["defense_score"] or 0)
@@ -844,7 +1026,7 @@ def submit_repair(user_id: int, session_id: int, code: str, explanation: str) ->
     report = {
         "verified": True,
         "verdict": "能力已验证",
-        "summary": "代码正确、原理答辩和故障修复均已形成可复核证据。",
+        "summary": "代码、原理答辩和故障修复均已提交评分并形成可复核证据。",
         "dimensions": {
             "代码正确性": code_score,
             "原理理解": round(defense_score),
@@ -861,10 +1043,20 @@ def submit_repair(user_id: int, session_id: int, code: str, explanation: str) ->
         "repair_evidence": {
             "description": row["mutation_description"],
             "explanation": explanation,
-            "tests_passed": True,
+            "tests_passed": bool(evaluation["passed"]),
+            "test_score": test_score,
+            "explanation_score": explanation_score,
+            "score": repair_score,
+            "passed_count": evaluation.get("passed_count", 0),
+            "total": evaluation.get("total", 0),
+            "cases": evaluation.get("results", []),
         },
         "total_score": total_score,
-        "next_step": "尝试修改输入约束或替换一种实现策略，再比较两种方案的取舍。",
+        "next_step": (
+            "继续完成变式迁移，并根据本次失败测试补强修复方案。"
+            if not repair_passed
+            else "尝试修改输入约束或替换一种实现策略，再比较两种方案的取舍。"
+        ),
     }
     # 检查是否有变式迁移场景，如有则进入 variant_pending 而非直接 verified
     exercise_id = str(row["exercise_id"] or "")
@@ -873,7 +1065,7 @@ def submit_repair(user_id: int, session_id: int, code: str, explanation: str) ->
     now = datetime.now().isoformat()
 
     if has_variant:
-        # 修复通过后先保存阶段报告；变式完成时在此基础上补齐最终维度。
+        # 修复提交评分后先保存阶段报告；变式完成时在此基础上补齐最终维度。
         conn.execute(
             """UPDATE capability_sessions
                SET repair_code = ?, repair_explanation = ?, repair_score = ?, process_score = ?,
@@ -893,6 +1085,17 @@ def submit_repair(user_id: int, session_id: int, code: str, explanation: str) ->
             (code, explanation, repair_score, process_score, total_score,
              json.dumps(report, ensure_ascii=False), now, session_id, user_id),
         )
+    conn.execute(
+        "INSERT INTO capability_events (session_id, user_id, event_type, payload_json) VALUES (?, ?, 'repair_submit', ?)",
+        (
+            session_id,
+            user_id,
+            json.dumps(
+                {"completed": True, "passed": repair_passed, "score": repair_score},
+                ensure_ascii=False,
+            ),
+        ),
+    )
     # 只有完成整套闭环，代码提交才进入掌握度统计。
     if not has_variant:
         conn.execute(
@@ -909,26 +1112,21 @@ def submit_repair(user_id: int, session_id: int, code: str, explanation: str) ->
             (session_id, user_id, json.dumps({"total_score": total_score}, ensure_ascii=False)),
         )
         _mark_learning_path_lab_complete(conn, user_id, row["exercise_id"])
-    else:
-        conn.execute(
-            "INSERT INTO capability_events (session_id, user_id, event_type, payload_json) VALUES (?, ?, 'repair_submit', ?)",
-            (session_id, user_id, json.dumps({"passed": True, "score": repair_score}, ensure_ascii=False)),
-        )
     conn.commit()
     conn.close()
     record_mastery_evidence(
         user_id, row["knowledge_tag"], row["exercise_id"],
-        transfer_score=repair_score, passed=True,
+        transfer_score=repair_score, passed=repair_passed,
     )
     result = {
-        "repair_passed": True,
+        "repair_passed": repair_passed,
+        "repair_completed": True,
+        "repair_score": repair_score,
         "verified": not has_variant,
         "report": report,
         "evaluation": evaluation,
         "status": next_status,
     }
-    if has_variant:
-        result["repair_score"] = repair_score
     return result
 
 
@@ -1038,6 +1236,15 @@ async def get_session_review(user_id: int, session_id: int) -> dict:
     answers = data.get("defense_answers", [])
     code = data.get("original_code", "")
     exercise_id = str(data.get("exercise_id", ""))
+    repair_evidence = data.get("report", {}).get("repair_evidence", {})
+    if not isinstance(repair_evidence, dict):
+        repair_evidence = {}
+    repair_review = {
+        "score": data.get("repair_score", 0),
+        "description": data.get("mutation_description", ""),
+        "explanation": data.get("repair_explanation", ""),
+        **repair_evidence,
+    }
 
     # 构建每道题的回顾数据
     review_items = []
@@ -1057,12 +1264,31 @@ async def get_session_review(user_id: int, session_id: int) -> dict:
             "missing_points": user_answer_data.get("missing_points", []),
             "feedback": user_answer_data.get("feedback", ""),
             "graded_by": user_answer_data.get("graded_by", "keyword"),
+            "grading_status": user_answer_data.get("grading_status", ""),
             # 首先检查是否已有持久化的标准答案
             "reference_answer": user_answer_data.get("reference_answer", ""),
         }
         if item["reference_answer"]:
             cached_count += 1
         review_items.append(item)
+
+    grading_status = data.get("defense_grading_status", "not_started")
+    if grading_status != "completed":
+        return {
+            "session_id": session_id,
+            "exercise_id": exercise_id,
+            "exercise_title": data.get("exercise_title", ""),
+            "status": data.get("status", ""),
+            "defense_grading_status": grading_status,
+            "total_score": data.get("total_score", 0),
+            "code_score": data.get("code_score", 0),
+            "defense_score": data.get("defense_score", 0),
+            "repair_score": data.get("repair_score", 0),
+            "repair_review": repair_review,
+            "report": data.get("report", {}),
+            "review_items": review_items,
+            "reference_cached": False,
+        }
 
     # 如果有缓存的参考答案，直接返回
     if cached_count == len(questions) and cached_count > 0:
@@ -1071,10 +1297,12 @@ async def get_session_review(user_id: int, session_id: int) -> dict:
             "exercise_id": exercise_id,
             "exercise_title": data.get("exercise_title", ""),
             "status": data.get("status", ""),
+            "defense_grading_status": grading_status,
             "total_score": data.get("total_score", 0),
             "code_score": data.get("code_score", 0),
             "defense_score": data.get("defense_score", 0),
             "repair_score": data.get("repair_score", 0),
+            "repair_review": repair_review,
             "report": data.get("report", {}),
             "review_items": review_items,
             "reference_cached": True,
@@ -1120,10 +1348,12 @@ async def get_session_review(user_id: int, session_id: int) -> dict:
         "exercise_id": exercise_id,
         "exercise_title": data.get("exercise_title", ""),
         "status": data.get("status", ""),
+        "defense_grading_status": grading_status,
         "total_score": data.get("total_score", 0),
         "code_score": data.get("code_score", 0),
         "defense_score": data.get("defense_score", 0),
         "repair_score": data.get("repair_score", 0),
+        "repair_review": repair_review,
         "report": data.get("report", {}),
         "review_items": review_items,
         "reference_cached": False,
@@ -1249,7 +1479,10 @@ def generate_variant(user_id: int, session_id: int) -> dict:
 
 
 def submit_variant(user_id: int, session_id: int, code: str) -> dict:
-    """提交变式迁移代码并判题。"""
+    """提交变式迁移代码并评分。
+
+    分数保留真实测试表现，但提交并完成评分后即完成该阶段，不再以 60 分作为流程门槛。
+    """
     row = _owned_session(user_id, session_id)
     exercise_id = str(row["exercise_id"] or "")
     variant_spec = _get_variant_spec(exercise_id)
@@ -1262,26 +1495,7 @@ def submit_variant(user_id: int, session_id: int, code: str) -> dict:
     variant_score = 100 if passed else max(0, round(variant_result["passed_count"] / max(variant_result["total"], 1) * 100))
 
     conn = get_db()
-    if not passed:
-        conn.execute(
-            """UPDATE capability_sessions
-               SET variant_code = ?, variant_score = ?
-               WHERE id = ? AND user_id = ?""",
-            (code, variant_score, session_id, user_id),
-        )
-        conn.commit()
-        conn.close()
-        record_mastery_evidence(
-            user_id, row["knowledge_tag"], row["exercise_id"],
-            transfer_score=variant_score, passed=False,
-        )
-        return {
-            "variant_passed": False,
-            "variant_score": variant_score,
-            "evaluation": variant_result,
-        }
-
-    # 变式通过 → 完成完整验证流程，更新总分
+    # 完成评分即完成完整验证流程；variant_passed 仍保留客观测试结论。
     now = datetime.now().isoformat()
     conn.execute(
         """UPDATE capability_sessions
@@ -1314,7 +1528,7 @@ def submit_variant(user_id: int, session_id: int, code: str) -> dict:
             "passed_count": variant_result["passed_count"],
             "total": variant_result["total"],
         },
-        "summary": "代码正确、原理答辩、故障修复与变式迁移均已形成可复核证据。",
+        "summary": "代码、原理答辩、故障修复与变式迁移均已完成评分并形成可复核证据。",
     }
 
     conn.execute(
@@ -1324,8 +1538,12 @@ def submit_variant(user_id: int, session_id: int, code: str) -> dict:
         (total_score, json.dumps(report, ensure_ascii=False), now, session_id, user_id),
     )
     conn.execute(
-        "INSERT INTO capability_events (session_id, user_id, event_type, payload_json) VALUES (?, ?, 'variant_passed', ?)",
-        (session_id, user_id, json.dumps({"variant_score": variant_score, "passed": True}, ensure_ascii=False)),
+        "INSERT INTO capability_events (session_id, user_id, event_type, payload_json) VALUES (?, ?, 'variant_submit', ?)",
+        (
+            session_id,
+            user_id,
+            json.dumps({"variant_score": variant_score, "passed": passed, "graded": True}, ensure_ascii=False),
+        ),
     )
     conn.execute(
         """UPDATE code_submissions SET verified = 1
@@ -1342,11 +1560,13 @@ def submit_variant(user_id: int, session_id: int, code: str) -> dict:
     conn.close()
     record_mastery_evidence(
         user_id, row["knowledge_tag"], row["exercise_id"],
-        transfer_score=variant_score, passed=True,
+        transfer_score=variant_score, passed=passed,
     )
 
     data = _session_dict(updated)
-    data["variant_passed"] = True
+    data["variant_passed"] = passed
+    data["variant_completed"] = True
+    data["evaluation"] = variant_result
     data["report"] = report
     return data
 
@@ -1501,12 +1721,15 @@ def get_exercise_scores(user_id: int) -> dict[str, dict]:
     conn = get_db()
     # 每个 exercise 取最新的 capability session
     rows = conn.execute(
-        """SELECT cs.exercise_id, cs.status, cs.code_score, cs.defense_score,
-                  cs.repair_score, cs.total_score, cs.verified, cs.report_json
+        """SELECT cs.id, cs.exercise_id, cs.status, cs.code_score, cs.defense_score,
+                  cs.repair_score, cs.variant_score, cs.total_score, cs.verified,
+                  cs.defense_answers_json, cs.report_json
            FROM capability_sessions cs
            WHERE cs.user_id = ? AND cs.id IN (
                SELECT MAX(id) FROM capability_sessions
-               WHERE user_id = ? AND status IN ('verified', 'skipped', 'repair_pending', 'defense_pending')
+               WHERE user_id = ? AND status IN (
+                   'verified', 'skipped', 'variant_pending', 'repair_pending', 'defense_pending'
+               )
                GROUP BY exercise_id
            )""",
         (user_id, user_id),
@@ -1520,16 +1743,37 @@ def get_exercise_scores(user_id: int) -> dict[str, dict]:
         verified = bool(row["verified"])
         skipped = status == "skipped"
         report = _loads(row["report_json"], {})
+        defense_answers = _loads(row["defense_answers_json"], [])
+        defense_grading_status = (
+            "not_started" if not defense_answers
+            else "completed" if all(item.get("graded_by") == "ai" for item in defense_answers)
+            else "grading" if any(item.get("grading_status") == "grading" for item in defense_answers)
+            else "pending"
+        )
 
         scores[eid] = {
+            "session_id": row["id"],
             "score": round(row["total_score"] or 0),
             "test_score": round(row["code_score"] or 0),
             "defense_score": round(row["defense_score"] or 0),
             "repair_score": round(row["repair_score"] or 0),
+            "variant_score": round(row["variant_score"] or 0),
             "verified": verified,
             "skipped": skipped,
             "status": status,
+            "defense_grading_status": defense_grading_status,
             "summary": report.get("summary", ""),
             "dimensions": report.get("dimensions", {}),
+            "defense_feedback": [
+                {
+                    "question_id": item.get("question_id", ""),
+                    "prompt": item.get("prompt", ""),
+                    "score": round(item.get("score", 0) or 0),
+                    "feedback": item.get("feedback", ""),
+                    "graded_by": item.get("graded_by", ""),
+                    "grading_status": item.get("grading_status", ""),
+                }
+                for item in defense_answers
+            ],
         }
     return scores

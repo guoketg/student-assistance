@@ -11,10 +11,10 @@ import os
 import sys
 
 # 项目根目录（backend/ 的上一级）
-PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 MATERIALS_DIR = os.path.join(PROJECT_ROOT, "learning_materials")
 INDEX_PATH = os.path.join(MATERIALS_DIR, "index.json")
-OUTPUT_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "tutorial_seed.json")
+OUTPUT_PATH = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data", "tutorial_seed.json")
 
 
 def extract_title_from_md(content: str, fallback: str) -> str:

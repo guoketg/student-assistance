@@ -4,6 +4,7 @@ import asyncio
 import os
 import tempfile
 import unittest
+from unittest.mock import AsyncMock, patch
 
 import database
 from services import capability_service
@@ -50,13 +51,31 @@ class CapabilityLoopTest(unittest.TestCase):
             {"question_id": "q2", "answer": "if 分支用于拒绝空字符串和错误类型；去掉后非法输入不会失败，私有错误用例会失败。"},
             {"question_id": "q3", "answer": "面对异常或边界输入，我会在入口校验层增加保护，明确修改位置，并补充测试用例验证 ValueError 和返回结构。"},
         ]
-        defense = asyncio.run(capability_service.submit_defense(
-            self.user_id, session["id"], answers, "AI提供了提示"
-        ))
-        self.assertTrue(defense["defense_passed"])
+        ai_result = {
+            "score": 88,
+            "hit_points": ["核心流程", "边界条件"],
+            "missing_points": [],
+            "feedback": "回答结合了代码流程，可以继续补充工程取舍。",
+            "reference_answer": "标准答案结合具体函数说明输入校验、处理步骤、返回结果和边界条件。",
+        }
+        with patch.object(
+            capability_service,
+            "call_llm",
+            new=AsyncMock(return_value=__import__("json").dumps(ai_result, ensure_ascii=False)),
+        ):
+            defense = asyncio.run(capability_service.submit_defense(
+                self.user_id, session["id"], answers, "AI提供了提示"
+            ))
+            self.assertTrue(defense["defense_passed"])
+            self.assertEqual(defense["status"], "repair_pending")
+            self.assertEqual(defense["defense_grading_status"], "pending")
+            asyncio.run(capability_service.grade_defense_answers(self.user_id, session["id"]))
+            defense = capability_service.get_session(self.user_id, session["id"])
+            review = asyncio.run(capability_service.get_session_review(self.user_id, session["id"]))
         self.assertEqual(defense["status"], "repair_pending")
-        self.assertEqual(len(defense["review_items"]), 3)
-        self.assertTrue(all(item["reference_answer"] for item in defense["review_items"]))
+        self.assertEqual(defense["defense_grading_status"], "completed")
+        self.assertEqual(len(review["review_items"]), 3)
+        self.assertTrue(all(item["reference_answer"] for item in review["review_items"]))
 
         conn = database.get_db()
         persisted_defense = conn.execute(
@@ -120,6 +139,121 @@ def build_openai_messages(system_prompt, user_input):
         self.assertEqual(row["verified"], 1)
         self.assertGreaterEqual(mastery["explanation_score"], 60)
         self.assertEqual(mastery["transfer_score"], 100)
+
+    def test_scored_defense_unlocks_repair_even_below_sixty(self):
+        session = capability_service.start_session(self.user_id, "1-1")
+        capability_service.mark_code_passed(self.user_id, session["id"], self.correct_code())
+        answers = [
+            {"question_id": "q1", "answer": "我结合输入、处理和输出说明当前函数。"},
+            {"question_id": "q2", "answer": "这个分支用于拦截非法输入，删除会使边界用例失败。"},
+            {"question_id": "q3", "answer": "AIMessage 用 content 保存正文，也能携带响应元数据。"},
+        ]
+        ai_result = {
+            "score": 35,
+            "hit_points": ["已作答"],
+            "missing_points": ["缺少具体代码细节"],
+            "feedback": "需要结合函数和变量补充说明。",
+            "reference_answer": "应结合当前代码完整解释考察要点。",
+        }
+        with patch.object(
+            capability_service,
+            "call_llm",
+            new=AsyncMock(return_value=__import__("json").dumps(ai_result, ensure_ascii=False)),
+        ):
+            result = asyncio.run(capability_service.submit_defense(
+                self.user_id, session["id"], answers, "未使用提示",
+            ))
+            self.assertEqual(result["defense_grading_status"], "pending")
+            asyncio.run(capability_service.grade_defense_answers(self.user_id, session["id"]))
+            result = capability_service.get_session(self.user_id, session["id"])
+            review = asyncio.run(capability_service.get_session_review(self.user_id, session["id"]))
+
+        self.assertEqual(result["defense_score"], 35)
+        self.assertEqual(result["status"], "repair_pending")
+        self.assertEqual(result["defense_grading_status"], "completed")
+        self.assertTrue(all(item["graded_by"] == "ai" for item in review["review_items"]))
+
+    def test_defense_submit_unlocks_repair_when_ai_grading_fails(self):
+        session = capability_service.start_session(self.user_id, "1-1")
+        capability_service.mark_code_passed(self.user_id, session["id"], self.correct_code())
+        answers = [
+            {"question_id": "q1", "answer": "输入经过校验和清理后构造成消息列表。"},
+            {"question_id": "q2", "answer": "分支用于拒绝非法输入，删除后边界用例会失败。"},
+            {"question_id": "q3", "answer": "AIMessage 同时保存正文和响应元数据。"},
+        ]
+
+        result = asyncio.run(capability_service.submit_defense(
+            self.user_id, session["id"], answers, "未使用提示",
+        ))
+        self.assertTrue(result["defense_passed"])
+        self.assertEqual(result["status"], "repair_pending")
+        self.assertEqual(result["defense_grading_status"], "pending")
+
+        with patch.object(
+            capability_service,
+            "call_llm",
+            new=AsyncMock(side_effect=ValueError("未配置 API Key")),
+        ):
+            asyncio.run(capability_service.grade_defense_answers(self.user_id, session["id"]))
+
+        retriable = capability_service.get_session(self.user_id, session["id"])
+        self.assertEqual(retriable["status"], "repair_pending")
+        self.assertEqual(retriable["defense_grading_status"], "pending")
+
+    def test_repair_submission_unlocks_variant_even_when_tests_fail(self):
+        session = capability_service.start_session(self.user_id, "1-1")
+        conn = database.get_db()
+        conn.execute(
+            """UPDATE capability_sessions
+               SET status = 'repair_pending', code_score = 100, defense_score = 35,
+                   mutation_description = '测试故障'
+               WHERE id = ?""",
+            (session["id"],),
+        )
+        conn.commit()
+        conn.close()
+
+        result = capability_service.submit_repair(
+            self.user_id,
+            session["id"],
+            "def build_chat_messages(system_prompt, user_input):\n    return []\n",
+            "我检查了消息构造流程并尝试恢复返回值，但当前提交仍有测试用例没有通过。",
+        )
+
+        self.assertFalse(result["repair_passed"])
+        self.assertTrue(result["repair_completed"])
+        self.assertEqual(result["status"], "variant_pending")
+        self.assertFalse(result["verified"])
+        self.assertLess(result["repair_score"], 100)
+        persisted = capability_service.get_session(self.user_id, session["id"])
+        self.assertEqual(persisted["status"], "variant_pending")
+        self.assertFalse(persisted["report"]["repair_evidence"]["tests_passed"])
+
+    def test_variant_submission_is_saved_and_completes_even_with_low_score(self):
+        session = capability_service.start_session(self.user_id, "1-1")
+        conn = database.get_db()
+        conn.execute(
+            """UPDATE capability_sessions
+               SET status = 'variant_pending', code_score = 100, defense_score = 35,
+                   repair_score = 100, process_score = 60, report_json = '{}',
+                   variant_scenario = '测试变式'
+               WHERE id = ?""",
+            (session["id"],),
+        )
+        conn.commit()
+        conn.close()
+
+        result = capability_service.submit_variant(
+            self.user_id,
+            session["id"],
+            self.correct_code(),  # 未定义变式目标函数，因此得到低分
+        )
+
+        self.assertFalse(result["variant_passed"])
+        self.assertTrue(result["variant_completed"])
+        self.assertEqual(result["variant_score"], 0)
+        self.assertEqual(result["status"], "verified")
+        self.assertTrue(result["verified"])
 
     def test_learning_events_are_persisted(self):
         session = capability_service.start_session(self.user_id, "1-1")

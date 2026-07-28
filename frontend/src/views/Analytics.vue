@@ -1,22 +1,42 @@
 <template>
   <div class="analytics-page">
-    <el-tabs v-model="activeTab" type="border-card">
-      <el-tab-pane label="学习概览" name="overview">
-        <el-row :gutter="20">
-          <el-col :span="6" v-for="s in overviewCards" :key="s.label">
-            <el-card shadow="hover">
-              <el-statistic :value="s.value" :title="s.label" :precision="s.precision ?? 0">
-                <template #prefix><el-icon><component :is="s.icon" /></el-icon></template>
-              </el-statistic>
-            </el-card>
-          </el-col>
-        </el-row>
-        <el-row :gutter="20" style="margin-top:20px">
-          <el-col :span="12"><el-card shadow="hover"><template #header>知识点掌握度</template><div ref="masteryChart" style="height:350px"></div></el-card></el-col>
-          <el-col :span="12"><el-card shadow="hover"><template #header>本周学习趋势</template><div ref="weekChart" style="height:350px"></div></el-card></el-col>
-        </el-row>
-      </el-tab-pane>
-    </el-tabs>
+    <PageHero
+      eyebrow="LEARNING REVIEW"
+      title="学情复盘"
+      description="把练习、正确率和知识掌握度放在一起看，找到下一阶段最值得投入的方向。"
+      icon="DataAnalysis"
+    >
+      <template #meta>
+        <el-tag effect="plain">最近 7 天</el-tag>
+        <el-tag type="success" effect="plain">数据自动更新</el-tag>
+      </template>
+    </PageHero>
+
+    <section class="overview-grid" aria-label="学习数据概览">
+      <div v-for="s in overviewCards" :key="s.label" class="overview-card">
+        <span class="overview-icon"><el-icon><component :is="s.icon" /></el-icon></span>
+        <span class="overview-copy">
+          <small>{{ s.label }}</small>
+          <strong>{{ Number(s.value || 0).toFixed(s.precision ?? 0) }}</strong>
+        </span>
+        <i>↗</i>
+      </div>
+    </section>
+
+    <section class="analytics-grid">
+      <el-card shadow="hover" class="chart-panel">
+        <template #header>
+          <div class="chart-heading"><div><span>MASTERY</span><strong>知识点掌握度</strong></div><small>按知识模块统计</small></div>
+        </template>
+        <div ref="masteryChart" class="chart-canvas"></div>
+      </el-card>
+      <el-card shadow="hover" class="chart-panel">
+        <template #header>
+          <div class="chart-heading"><div><span>WEEKLY TREND</span><strong>本周学习趋势</strong></div><small>题量与正确率</small></div>
+        </template>
+        <div ref="weekChart" class="chart-canvas"></div>
+      </el-card>
+    </section>
   </div>
 </template>
 
@@ -25,10 +45,9 @@ import { ref, computed, onMounted, nextTick, watch } from 'vue'
 import { useStatStore } from '../stores/statStore'
 import * as echarts from 'echarts'
 import { recordStudyVisit } from '../api/learning'
+import PageHero from '../components/PageHero.vue'
 
 const statStore = useStatStore()
-const activeTab = ref('overview')
-
 // 概览卡片（computed 从 Pinia 获取）
 const overviewCards = computed(() => [
   { label: '学习天数', value: statStore.studyDays, icon: 'Timer', precision: 0 },
@@ -57,15 +76,6 @@ onMounted(async () => {
   await nextTick()
   initMasteryChart()
   initWeekChart()
-})
-
-/** 切换选项卡时重新渲染图表 */
-watch(activeTab, async (tab) => {
-  if (tab === 'overview') {
-    await nextTick()
-    initMasteryChart()
-    initWeekChart()
-  }
 })
 
 function initMasteryChart() {
@@ -115,6 +125,22 @@ function initWeekChart() {
 </script>
 
 <style scoped>
-h4 { margin-bottom: 8px; }
-li { padding: 4px 0; font-size: 14px; color: #606266; }
+.analytics-page { padding-bottom: 28px; }
+.overview-grid { display: grid; grid-template-columns: repeat(4, minmax(0,1fr)); gap: 13px; }
+.overview-card { display: flex; align-items: center; gap: 13px; min-width: 0; padding: 17px 18px; border: 1px solid var(--line); border-radius: 15px; text-align: left; background: rgba(255,255,255,.95); box-shadow: var(--shadow-sm); cursor: default; }
+.overview-icon { display: grid; width: 42px; height: 42px; flex: 0 0 42px; place-items: center; border-radius: 12px; color: var(--primary); background: #eef0fc; }
+.overview-copy { min-width: 0; flex: 1; }
+.overview-copy small, .overview-copy strong { display: block; }
+.overview-copy small { color: var(--ink-400); font-size: 10px; }
+.overview-copy strong { margin-top: 3px; color: var(--ink-950); font: 650 25px/1.1 Georgia, serif; }
+.overview-card > i { color: #ccd2df; font-style: normal; }
+.analytics-grid { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 16px; margin-top: 16px; }
+.chart-heading { display: flex; align-items: end; justify-content: space-between; }
+.chart-heading div span, .chart-heading div strong { display: block; }
+.chart-heading div span { color: var(--primary); font-size: 8px; font-weight: 800; letter-spacing: .15em; }
+.chart-heading div strong { margin-top: 4px; color: var(--ink-950); font-size: 14px; }
+.chart-heading small { color: var(--ink-400); font-size: 9px; }
+.chart-canvas { height: 360px; }
+@media (max-width: 980px) { .overview-grid { grid-template-columns: repeat(2,1fr); }.analytics-grid { grid-template-columns: 1fr; } }
+@media (max-width: 520px) { .overview-grid { grid-template-columns: 1fr; }.chart-canvas { height: 300px; } }
 </style>

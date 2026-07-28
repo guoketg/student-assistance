@@ -32,39 +32,35 @@
       </div>
     </div>
 
-    <!-- 快捷功能入口 -->
+    <div class="section-heading">
+      <div>
+        <span class="section-eyebrow">QUICK START</span>
+        <h2>开始今天的学习</h2>
+      </div>
+      <button type="button" class="section-link" @click="router.push('/code-lab')">进入编程实验室 <span>→</span></button>
+    </div>
     <div class="quick-actions">
-      <div class="qa-card" v-for="act in quickActions" :key="act.label" @click="router.push(act.route)">
+      <button type="button" class="qa-card" v-for="act in quickActions" :key="act.label" @click="router.push(act.route)">
         <div class="qa-icon" :style="{ background: act.bg }">
-          <el-icon :size="28"><component :is="act.icon" /></el-icon>
+          <el-icon :size="22"><component :is="act.icon" /></el-icon>
         </div>
         <div class="qa-label">{{ act.label }}</div>
         <div class="qa-desc">{{ act.desc }}</div>
-      </div>
+      </button>
     </div>
 
-    <!-- 学习统计卡片 ——— 直接从 Pinia 读取，禁止中间变量 ——— -->
-    <el-row :gutter="20">
-      <el-col :span="6" v-for="stat in statsCards" :key="stat.label">
-        <el-card shadow="hover" class="stat-card" @click="router.push(stat.route)">
-          <div class="stat-inner">
-            <div class="stat-icon-wrap" :style="{ background: stat.bg }">
-              <el-icon :size="24" :style="{ color: stat.color }"><component :is="stat.icon" /></el-icon>
-            </div>
-            <div class="stat-body">
-              <div class="stat-value">{{ stat.value }}</div>
-              <div class="stat-label">{{ stat.label }}</div>
-            </div>
-            <div class="stat-trend" v-if="stat.trend">
-              <el-icon :color="stat.trend > 0 ? '#67C23A' : '#F56C6C'">
-                <component :is="stat.trend > 0 ? 'CaretTop' : 'CaretBottom'" />
-              </el-icon>
-              <span>{{ Math.abs(stat.trend) }}%</span>
-            </div>
-          </div>
-        </el-card>
-      </el-col>
-    </el-row>
+    <div class="stats-grid">
+      <button type="button" class="stat-card" v-for="stat in statsCards" :key="stat.label" @click="router.push(stat.route)">
+        <div class="stat-icon-wrap" :style="{ background: stat.bg }">
+          <el-icon :size="21" :style="{ color: stat.color }"><component :is="stat.icon" /></el-icon>
+        </div>
+        <div class="stat-body">
+          <div class="stat-label">{{ stat.label }}</div>
+          <div class="stat-value">{{ stat.value }}</div>
+        </div>
+        <span class="stat-arrow">↗</span>
+      </button>
+    </div>
 
     <!-- 图表 -->
     <el-row :gutter="20" style="margin-top:20px">
@@ -296,16 +292,19 @@ function initRadarChart() {
 </script>
 
 <style scoped>
-.welcome-banner { position: relative; overflow: hidden; margin-bottom: 22px; padding: 34px 38px; border-radius: 24px; color: #fff; background: radial-gradient(circle at 76% 18%, rgba(86,183,220,.26), transparent 25%), linear-gradient(118deg, #1b284d 0%, #202d5c 60%, #324a75 100%); box-shadow: 0 18px 46px rgba(24,36,76,.18); }
+.welcome-banner { position: relative; overflow: hidden; margin-bottom: 22px; padding: 29px 34px; border-radius: 22px; color: #fff; background: radial-gradient(circle at 76% 18%, rgba(86,183,220,.26), transparent 25%), linear-gradient(118deg, #1b284d 0%, #202d5c 60%, #324a75 100%); box-shadow: 0 18px 46px rgba(24,36,76,.18); }
 .welcome-banner::before, .welcome-banner::after { position: absolute; border: 1px solid rgba(112,196,226,.24); border-radius: 50%; content: ''; transform: rotate(-14deg); }.welcome-banner::before { right: -45px; top: -68px; width: 370px; height: 220px; }.welcome-banner::after { right: 85px; bottom: -120px; width: 290px; height: 220px; }
 .welcome-content { position: relative; z-index: 1; display: flex; align-items: center; justify-content: space-between; gap: 28px; }
 .welcome-eyebrow { display: block; margin-bottom: 13px; color: #79c7e5; font-size: 10px; font-weight: 750; letter-spacing: .17em; }
 .welcome-title { margin: 0 0 9px; color: #fff; font-size: clamp(25px, 2.4vw, 35px); font-weight: 740; letter-spacing: -.035em; }.welcome-subtitle { margin: 0 0 18px; color: rgba(255,255,255,.63); font-size: 13px; }
 .welcome-meta { display: flex; align-items: center; gap: 14px; }.stage-badge { display: inline-flex; align-items: center; gap: 7px; padding: 7px 11px; border: 1px solid rgba(255,255,255,.14); border-radius: 999px; color: rgba(255,255,255,.84); background: rgba(255,255,255,.07); font-size: 11px; font-weight: 650; }.stage-badge i { width: 6px; height: 6px; border-radius: 50%; background: #ff927a; }.welcome-date { color: rgba(255,255,255,.4); font-size: 11px; }
 .welcome-stats-row { display: flex; gap: 8px; }.welcome-mini-stat { min-width: 94px; padding: 14px 16px; border: 1px solid rgba(255,255,255,.11); border-radius: 15px; text-align: center; background: rgba(255,255,255,.07); backdrop-filter: blur(8px); }.wms-value { color: #fff; font-family: Georgia, serif; font-size: 27px; }.wms-label { margin-top: 5px; color: rgba(255,255,255,.43); font-size: 10px; }
-.quick-actions { display: grid; grid-template-columns: repeat(6, 1fr); gap: 13px; margin-bottom: 22px; }.qa-card { position: relative; overflow: hidden; padding: 18px 14px; border: 1px solid var(--line); border-radius: 16px; text-align: left; background: rgba(255,255,255,.92); box-shadow: var(--shadow-sm); cursor: pointer; transition: .22s ease; }.qa-card::after { position: absolute; right: 14px; top: 19px; color: #c9cfdd; font-size: 16px; content: '↗'; }.qa-card:hover { border-color: #cfd5f3; transform: translateY(-3px); box-shadow: 0 13px 28px rgba(30,45,84,.1); }.qa-icon { display: flex; width: 44px; height: 44px; align-items: center; justify-content: center; margin: 0 0 14px; border-radius: 13px; color: #fff; box-shadow: 0 8px 17px rgba(44,57,101,.16); }.qa-label { margin-bottom: 4px; color: var(--ink-950); font-size: 13px; font-weight: 720; }.qa-desc { color: var(--ink-400); font-size: 10px; }
-.stat-card { position: relative; overflow: hidden; cursor: pointer; }.stat-card::after { position: absolute; right: -26px; bottom: -42px; width: 100px; height: 100px; border: 1px solid #edf0f7; border-radius: 50%; content: ''; }.stat-inner { display: flex; align-items: center; gap: 14px; }.stat-icon-wrap { display: flex; width: 46px; height: 46px; flex-shrink: 0; align-items: center; justify-content: center; border-radius: 13px; }.stat-body { flex: 1; }.stat-value { color: var(--ink-950); font-family: Georgia, serif; font-size: 27px; font-weight: 600; line-height: 1.2; }.stat-label { margin-top: 3px; color: var(--ink-400); font-size: 11px; }.stat-trend { display: flex; align-items: center; gap: 2px; color: var(--ink-400); font-size: 12px; }
+.section-heading { display: flex; align-items: end; justify-content: space-between; margin: 0 2px 13px; }.section-eyebrow { color: var(--primary); font-size: 9px; font-weight: 800; letter-spacing: .16em; }.section-heading h2 { margin: 4px 0 0; color: var(--ink-950); font-size: 18px; }.section-link { padding: 0 2px 2px; border: 0; color: var(--ink-600); background: transparent; font-size: 11px; font-weight: 700; cursor: pointer; }.section-link span { margin-left: 5px; color: var(--primary); }.section-link:hover { color: var(--primary); }
+.quick-actions { display: grid; grid-template-columns: repeat(6, minmax(0,1fr)); gap: 11px; margin-bottom: 14px; }.qa-card { position: relative; display: grid; grid-template-columns: 38px 1fr; grid-template-rows: auto auto; column-gap: 11px; overflow: hidden; padding: 13px; border: 1px solid var(--line); border-radius: 15px; text-align: left; background: rgba(255,255,255,.94); box-shadow: var(--shadow-sm); cursor: pointer; transition: .22s ease; }.qa-card:hover { border-color: #cfd5f3; transform: translateY(-2px); box-shadow: 0 11px 25px rgba(30,45,84,.09); }.qa-icon { display: flex; grid-row: 1 / 3; width: 38px; height: 38px; align-items: center; justify-content: center; border-radius: 11px; color: #fff; box-shadow: 0 7px 15px rgba(44,57,101,.14); }.qa-label { align-self: end; color: var(--ink-950); font-size: 12px; font-weight: 720; }.qa-desc { align-self: start; margin-top: 3px; color: var(--ink-400); font-size: 9px; white-space: nowrap; }
+.stats-grid { display: grid; grid-template-columns: repeat(4, minmax(0,1fr)); gap: 12px; }.stat-card { position: relative; display: flex; align-items: center; gap: 12px; overflow: hidden; min-width: 0; padding: 15px 16px; border: 1px solid var(--line); border-radius: 15px; text-align: left; background: rgba(255,255,255,.94); box-shadow: var(--shadow-sm); cursor: pointer; transition: .2s ease; }.stat-card:hover { border-color: #ccd3ef; transform: translateY(-2px); box-shadow: 0 10px 26px rgba(30,45,84,.09); }.stat-icon-wrap { display: flex; width: 40px; height: 40px; flex-shrink: 0; align-items: center; justify-content: center; border-radius: 12px; }.stat-body { min-width: 0; flex: 1; }.stat-value { margin-top: 2px; color: var(--ink-950); font-family: Georgia, serif; font-size: 23px; font-weight: 650; line-height: 1.05; }.stat-label { color: var(--ink-400); font-size: 10px; }.stat-arrow { color: #ccd2df; font-size: 13px; }
 .card-header { display: flex; align-items: center; justify-content: space-between; }.card-title { display: flex; align-items: center; gap: 8px; font-size: 14px; }.task-row { display: flex; gap: 12px; padding: 14px 0; border-bottom: 1px solid #edf0f6; }.task-row:last-child { border: 0; }.task-check { padding-top: 2px; }.task-topic { color: var(--ink-800); font-size: 13px; font-weight: 650; }.task-topic.done { color: var(--ink-400); text-decoration: line-through; }.task-action { margin-top: 4px; color: var(--ink-400); font-size: 11px; }.tips-bar { display: flex; align-items: center; gap: 8px; margin-top: 14px; padding: 11px 14px; border: 1px solid #dce4fb; border-radius: 11px; color: var(--primary); background: #f3f5ff; font-size: 12px; }.task-footer { margin-top: 16px; text-align: center; }.activity-desc { color: var(--ink-600); font-size: 12px; }
 @media (max-width: 1240px) { .quick-actions { grid-template-columns: repeat(3,1fr); }.welcome-stats-row { display: none; } }
-@media (max-width: 720px) { .welcome-banner { padding: 25px 22px; border-radius: 19px; }.welcome-title { font-size: 24px; }.welcome-date { display: none; }.quick-actions { grid-template-columns: repeat(2,1fr); gap: 10px; }.qa-card { padding: 15px 12px; }.qa-icon { width: 40px; height: 40px; }.stat-value { font-size: 24px; } }
+@media (max-width: 980px) { .stats-grid { grid-template-columns: repeat(2,1fr); } }
+@media (max-width: 720px) { .welcome-banner { padding: 25px 22px; border-radius: 19px; }.welcome-title { font-size: 24px; }.welcome-date { display: none; }.section-link { display: none; }.quick-actions { grid-template-columns: repeat(2,1fr); gap: 9px; }.qa-card { padding: 12px; }.stat-card { padding: 13px; }.stat-value { font-size: 22px; } }
+@media (max-width: 430px) { .quick-actions, .stats-grid { grid-template-columns: 1fr; } }
 </style>
