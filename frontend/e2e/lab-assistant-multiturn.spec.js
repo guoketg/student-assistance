@@ -37,13 +37,13 @@ test('编程实验室右侧 AI 一轮异常后仍可继续下一轮对话', asyn
   await expect(composer).toBeEnabled()
 
   await composer.fill('第一轮问题')
-  await composer.press('Control+Enter')
+  await composer.press('Enter')
   await expect(page.locator('.chat-list')).toContainText('第一轮已经完成诊断。')
   await expect(page.locator('.chat-list')).toContainText('临时模型错误')
   await expect(composer).toBeEnabled()
 
   await composer.fill('第二轮问题')
-  await composer.press('Control+Enter')
+  await composer.press('Enter')
   await expect(page.locator('.chat-list')).toContainText('第二轮对话正常继续。')
   await expect(composer).toBeEnabled()
   expect(requestCount).toBe(2)

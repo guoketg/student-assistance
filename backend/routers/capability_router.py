@@ -34,6 +34,10 @@ class RepairRequest(BaseModel):
     explanation: str = Field(min_length=1, max_length=3000)
 
 
+class ProjectStateRequest(BaseModel):
+    state: str = Field(min_length=1, max_length=20)
+
+
 def _bad_request(exc: Exception):
     raise HTTPException(status_code=400, detail=str(exc))
 
@@ -109,6 +113,32 @@ async def submit_repair(session_id: int, req: RepairRequest, current_user: dict 
     try:
         return APIResponse(data=capability_service.submit_repair(
             current_user["id"], session_id, req.code, req.explanation
+        ))
+    except Exception as exc:
+        _bad_request(exc)
+
+
+@router.post("/sessions/{session_id}/repair/retry", response_model=APIResponse)
+async def retry_repair(session_id: int, current_user: dict = Depends(get_current_user)):
+    """保留上次评分，并重新注入故障开始下一次修复。"""
+    try:
+        return APIResponse(data=capability_service.retry_repair(
+            current_user["id"], session_id
+        ))
+    except Exception as exc:
+        _bad_request(exc)
+
+
+@router.post("/sessions/{session_id}/project-state", response_model=APIResponse)
+async def switch_project_state(
+    session_id: int,
+    req: ProjectStateRequest,
+    current_user: dict = Depends(get_current_user),
+):
+    """Refresh the visible workspace to a selected learning-stage snapshot."""
+    try:
+        return APIResponse(data=capability_service.switch_project_state(
+            current_user["id"], session_id, req.state
         ))
     except Exception as exc:
         _bad_request(exc)

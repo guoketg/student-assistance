@@ -21,6 +21,14 @@ export const submitCapabilityDefense = (sessionId, answers, aiUsage) =>
 export const submitCapabilityRepair = (sessionId, code, explanation) =>
   request.post(`/capability/sessions/${sessionId}/repair`, { code, explanation }, { timeout: 180000 })
 
+/** 保留上次评分并重新注入故障，开始下一次修复尝试 */
+export const retryCapabilityRepair = (sessionId) =>
+  request.post(`/capability/sessions/${sessionId}/repair/retry`)
+
+/** 将可见项目刷新为初始化、全测试通过、故障修复或变式迁移状态。 */
+export const switchCapabilityProjectState = (sessionId, state) =>
+  request.post(`/capability/sessions/${sessionId}/project-state`, { state })
+
 /** 跳过能力验证，仅以测试分数完成关卡 */
 export const skipCapability = (sessionId) =>
   request.post(`/capability/sessions/${sessionId}/skip`)

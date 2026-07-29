@@ -397,6 +397,201 @@ def _read_files(root: Path) -> list[dict]:
     return items[:100]
 
 
+def _passed_project_snapshot(root: Path) -> dict[str, str]:
+    """Capture the passed project without persisting secrets or virtual envs."""
+    snapshot: dict[str, str] = {}
+    for item in _read_files(root):
+        path = str(item.get("path", ""))
+        parts = PurePosixPath(path).parts
+        if (
+            not path
+            or path == "VARIANT_TASK.md"
+            or any(part == ".env" or part.startswith(".env.") for part in parts)
+            or any(part.lower().endswith((".pem", ".key", ".p12", ".pfx")) for part in parts)
+        ):
+            continue
+        snapshot[path] = str(item.get("content", ""))
+    return snapshot
+
+
+def _restore_passed_project_snapshot(root: Path, snapshot: dict[str, str]) -> None:
+    """Restore a server-created snapshot while keeping local env credentials."""
+    if not snapshot:
+        return
+    for child in list(root.iterdir()):
+        if child.name in {".venv", ".lab-state.json"} or child.name == ".env" or child.name.startswith(".env."):
+            continue
+        if child.is_dir():
+            shutil.rmtree(child)
+        else:
+            child.unlink()
+    for relative, content in snapshot.items():
+        target = _safe_path(root, relative, allow_hidden=True)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(str(content), encoding="utf-8")
+
+
+def _persistable_stage_result(result: dict) -> dict:
+    checks = []
+    for item in result.get("checks", []):
+        saved = {
+            key: item[key]
+            for key in ("label", "passed", "detail", "category", "next_action")
+            if key in item
+        }
+        if item.get("cases"):
+            saved["cases"] = [
+                {
+                    key: case[key]
+                    for key in (
+                        "label", "passed", "detail", "category", "next_action",
+                        "duration_ms", "input_args", "expected_value", "actual_value",
+                    )
+                    if key in case
+                }
+                for case in item["cases"]
+            ]
+        checks.append(saved)
+    return {
+        "title": result.get("title", ""),
+        "passed": bool(result.get("passed")),
+        "summary": result.get("summary", ""),
+        "checks": checks,
+    }
+
+
+def _legacy_passed_stage_results(course: dict) -> dict[str, dict]:
+    """Make old trusted pass records visible after upgrading snapshot support."""
+    return {
+        stage["id"]: {
+            "title": stage["title"],
+            "passed": True,
+            "summary": "已恢复此前全部测试通过时的记录",
+            "checks": [
+                {
+                    "label": label,
+                    "passed": True,
+                    "detail": "该测试点已在此前实验推进中通过",
+                }
+                for label in stage.get("checks", [])
+            ],
+        }
+        for stage in course["stages"]
+    }
+
+
+def _canonical_passed_project_files(course: dict, solution_code: str) -> dict[str, str]:
+    """Build missing support files for pass records created before full snapshots."""
+    exercise_id = str(course.get("exercise_id", ""))
+    target = str((course.get("targets") or ["solve"])[0])
+    requirements = "\n".join(course.get("packages", [])) + "\n"
+
+    if exercise_id == "1-1":
+        app_code = f'''import os
+from dotenv import load_dotenv
+from langchain_openai import ChatOpenAI
+from solution import {target}
+
+load_dotenv()
+model = ChatOpenAI(
+    model=os.getenv("LLM_MODEL", "deepseek-chat"),
+    api_key=os.getenv("LLM_API_KEY") or os.getenv("DEEPSEEK_API_KEY"),
+    base_url=os.getenv("LLM_BASE_URL") or None,
+)
+messages = {target}("你是严谨的学习助手", "请解释什么是 Agent")
+response = model.invoke(messages)
+print(response.content)
+'''
+    elif exercise_id == "1-3":
+        app_code = f'''import os
+from dotenv import load_dotenv
+from langchain_openai import ChatOpenAI
+from solution import {target}
+
+load_dotenv()
+model = ChatOpenAI(
+    model=os.getenv("LLM_MODEL", "deepseek-chat"),
+    api_key=os.getenv("LLM_API_KEY") or os.getenv("DEEPSEEK_API_KEY"),
+    base_url=os.getenv("LLM_BASE_URL") or None,
+)
+parts = []
+for chunk in model.stream([{{"role": "user", "content": "你好"}}]):
+    text = {target}([chunk])
+    print(text, end="", flush=True)
+    parts.append(text)
+answer = "".join(parts)
+'''
+    else:
+        imports = []
+        if "langchain" in course.get("framework_imports", []):
+            imports.append("import langchain")
+        if "langgraph" in course.get("framework_imports", []):
+            imports.append("import langgraph")
+        app_code = (
+            "\n".join(imports)
+            + ("\n" if imports else "")
+            + f"from solution import {target}\n\n"
+            + 'if __name__ == "__main__":\n'
+            + f'    print("已接入 {target}，请根据 README.md 填写运行参数。")\n'
+        )
+
+    return {
+        "solution.py": solution_code,
+        "requirements.txt": requirements,
+        "app.py": app_code,
+    }
+
+
+def _enrich_passed_stage_results(
+    root: Path,
+    course: dict,
+    stage_results: dict[str, dict],
+) -> dict[str, dict]:
+    """Attach every real private case to restored pass records."""
+    enriched = json.loads(json.dumps(stage_results, ensure_ascii=False))
+    solution = root / "solution.py"
+    if not solution.is_file():
+        return enriched
+    judged = judge_submission(
+        str(course.get("exercise_id", "")),
+        solution.read_text(encoding="utf-8"),
+    )
+    cases = _judge_case_feedback(judged)
+    if not judged.get("passed") or not cases:
+        return enriched
+
+    label_hints = {
+        "implementation": ("业务测试点", "核心函数行为"),
+        "integration": ("核心业务测试", "核心模块业务测试"),
+        "acceptance": ("私有业务场景",),
+    }
+    for stage_id, hints in label_hints.items():
+        stage = enriched.get(stage_id)
+        if not isinstance(stage, dict):
+            continue
+        checks = stage.setdefault("checks", [])
+        target_check = next(
+            (
+                item
+                for item in checks
+                if any(hint in str(item.get("label", "")) for hint in hints)
+            ),
+            None,
+        )
+        if target_check is None:
+            target_check = {
+                "label": "全部私有业务测试点",
+                "passed": True,
+            }
+            checks.append(target_check)
+        target_check.update({
+            "passed": True,
+            "detail": f"通过 {judged['passed_count']}/{judged['total']} 个真实业务测试点",
+            "cases": cases,
+        })
+    return enriched
+
+
 def _read_directories(root: Path) -> list[str]:
     directories = []
     env_names = set(_virtual_envs(root))
@@ -523,7 +718,7 @@ def reset_assistant(user_id: int, exercise_id: str) -> dict:
     }
 
 
-def _seed(root: Path, course: dict) -> None:
+def _seed(root: Path, course: dict, preserved_state: dict | None = None) -> None:
     readme = f"""# {course['title']}
 
 这是你的独立实验项目。请跟随左侧阶段清单，从创建文件开始完成项目。
@@ -540,21 +735,51 @@ def _seed(root: Path, course: dict) -> None:
 """
     (root / "README.md").write_text(readme, encoding="utf-8")
     (root / ".gitignore").write_text(".venv/\n.env\n__pycache__/\n.pytest_cache/\n", encoding="utf-8")
-    _write_state(root, {"completed_stages": [], "commands": []})
+    preserved_state = preserved_state or {}
+    state = {
+        "completed_stages": [],
+        "commands": [],
+        "project_state": "initial",
+    }
+    # “初始化项目”只重置工作区，不抹掉用户曾经通过实验推进的事实。
+    # 通过快照只保存 solution.py，不复制 .env 等可能含密钥的文件。
+    for key in (
+        "acceptance_ever_passed",
+        "passed_solution_code",
+        "passed_project_files",
+        "passed_stage_results",
+    ):
+        if key in preserved_state:
+            state[key] = preserved_state[key]
+    _write_state(root, state)
 
 
 def get_workspace(user_id: int, exercise_id: str, reset: bool = False) -> dict:
     root = _root(user_id, exercise_id)
     course = _course(exercise_id)
+    preserved_state = _read_state(root) if reset else {}
     if reset:
         for child in list(root.iterdir()):
+            if (
+                child.name == ".venv"
+                or child.name == ".env"
+                or child.name.startswith(".env.")
+            ):
+                continue
             if child.is_dir():
                 shutil.rmtree(child)
             else:
                 child.unlink()
-    if not any(root.iterdir()):
-        _seed(root, course)
+        _seed(root, course, preserved_state)
+    elif not any(root.iterdir()):
+        _seed(root, course, preserved_state)
     state = _read_state(root)
+    if "acceptance" in state.get("completed_stages", []):
+        state["acceptance_ever_passed"] = True
+        solution = root / "solution.py"
+        if solution.is_file() and not state.get("passed_solution_code"):
+            state["passed_solution_code"] = solution.read_text(encoding="utf-8")
+        _write_state(root, state)
     removed_virtual_envs = _remove_extra_virtual_envs(root, state)
     if removed_virtual_envs:
         _write_state(root, state)
@@ -571,6 +796,15 @@ def get_workspace(user_id: int, exercise_id: str, reset: bool = False) -> dict:
         "active_env": state.get("active_env", ""),
         "course": course,
         "completed_stages": state.get("completed_stages", []),
+        "stage_results": state.get("stage_results", {}),
+        "project_state": state.get("project_state", "initial"),
+        "state_options": {
+            "can_switch_to_passed": bool(
+                state.get("acceptance_ever_passed")
+                and str(state.get("passed_solution_code", "")).strip()
+            ),
+            "acceptance_ever_passed": bool(state.get("acceptance_ever_passed")),
+        },
         "assistant": {
             **runtime,
             "history": _tutor_history(state),
@@ -862,6 +1096,99 @@ def _project_api_config(root: Path) -> dict[str, str]:
             or ""
         ).strip(),
     }
+
+
+def apply_project_state(
+    user_id: int,
+    exercise_id: str,
+    target_state: str,
+    *,
+    solution_code: str = "",
+    variant_scenario: str = "",
+    variant_target: str = "",
+) -> dict:
+    """Switch the visible project to a deliberate learning-stage snapshot."""
+    if target_state not in {"initial", "passed", "repair", "variant"}:
+        raise ValueError("不支持的项目状态")
+
+    if target_state == "initial":
+        return get_workspace(user_id, exercise_id, reset=True)
+
+    root = _root(user_id, exercise_id)
+    course = _course(exercise_id)
+    if not any(root.iterdir()):
+        _seed(root, course)
+    state = _read_state(root)
+
+    if target_state == "passed":
+        # original_code 只会在服务端确认全部测试通过后写入能力会话，
+        # 可作为旧工作区缺少本地通关标记时的可信迁移依据。
+        if not state.get("acceptance_ever_passed") and str(solution_code).strip():
+            state["acceptance_ever_passed"] = True
+            state["passed_solution_code"] = solution_code
+        if not state.get("acceptance_ever_passed"):
+            raise ValueError("只有曾经通过实验推进后，才能跳转到全部测试通过状态")
+        solution_code = str(state.get("passed_solution_code") or solution_code)
+        if not solution_code.strip():
+            raise ValueError("没有找到已通过全部测试点的项目快照")
+        snapshot = state.get("passed_project_files")
+        if not isinstance(snapshot, dict):
+            snapshot = {}
+        # 兼容升级前只保存 solution.py 或不完整文件集的通关记录：优先保留
+        # 用户仍在的文件，再补齐可运行入口和依赖清单。
+        current_files = _passed_project_snapshot(root)
+        snapshot = dict(snapshot)
+        support_paths = {
+            "README.md",
+            ".gitignore",
+            "app.py",
+            "requirements.txt",
+            *[str(path) for path in course.get("project_files", [])],
+        }
+        for path in support_paths:
+            if path in current_files:
+                snapshot.setdefault(path, current_files[path])
+        for path, content in _canonical_passed_project_files(course, solution_code).items():
+            snapshot.setdefault(path, content)
+        snapshot["solution.py"] = solution_code
+        state["passed_project_files"] = snapshot
+        _restore_passed_project_snapshot(root, snapshot)
+    elif not str(solution_code).strip():
+        raise ValueError("目标阶段没有可用的项目代码快照")
+
+    (root / "solution.py").write_text(solution_code, encoding="utf-8")
+    variant_task = root / "VARIANT_TASK.md"
+    if target_state == "variant":
+        task_body = (
+            "# 变式迁移任务\n\n"
+            f"{variant_scenario.strip()}\n\n"
+            "## 当前工作区\n\n"
+            f"`solution.py` 已切换为 `{variant_target or '变式目标函数'}` 的独立实现骨架。"
+            "请按新场景重新完成，不要在原题答案上直接追加补丁。\n"
+        )
+        variant_task.write_text(task_body, encoding="utf-8")
+    elif variant_task.exists():
+        variant_task.unlink()
+
+    state["project_state"] = target_state
+    if target_state == "passed":
+        state["completed_stages"] = [item["id"] for item in course["stages"]]
+        saved_results = state.get("passed_stage_results")
+        state["stage_results"] = (
+            saved_results
+            if isinstance(saved_results, dict) and saved_results
+            else _legacy_passed_stage_results(course)
+        )
+        state["stage_results"] = _enrich_passed_stage_results(
+            root,
+            course,
+            state["stage_results"],
+        )
+        state["passed_stage_results"] = state["stage_results"]
+    elif target_state in {"repair", "variant"}:
+        state["completed_stages"] = [item["id"] for item in course["stages"]]
+    _write_state(root, state)
+    return get_workspace(user_id, exercise_id, reset=False)
 
 
 def _add_project_api_key_check(root: Path, add) -> dict[str, str]:
@@ -1433,6 +1760,7 @@ def check_stage(
         raise ValueError("未找到该阶段")
     checks: list[dict] = []
     invalidated_stage_ids: list[str] = []
+    prior_stage_results: dict[str, dict] = {}
 
     def add(label: str, passed: bool, detail: str, cases: list[dict] | None = None) -> None:
         item = {"label": label, "passed": bool(passed), "detail": detail}
@@ -1621,6 +1949,10 @@ def check_stage(
             )
             for item in course["stages"][:-1]
         ]
+        prior_stage_results = {
+            item["id"]: _persistable_stage_result(item)
+            for item in prior
+        }
         for item in prior:
             if not item["passed"]:
                 invalidated_stage_ids.append(item["id"])
@@ -1655,23 +1987,28 @@ def check_stage(
             completed.difference_update(invalidated_stage_ids)
         if result["passed"]:
             completed.add(stage_id)
+            if stage_id == "acceptance":
+                completed.update(item["id"] for item in course["stages"])
         else:
             completed.discard(stage_id)
         state["completed_stages"] = [item["id"] for item in course["stages"] if item["id"] in completed]
+        if stage_id == "acceptance" and result["passed"]:
+            state["acceptance_ever_passed"] = True
+            solution = root / "solution.py"
+            if solution.is_file():
+                state["passed_solution_code"] = solution.read_text(encoding="utf-8")
+            state["project_state"] = "passed"
         stage_results = state.setdefault("stage_results", {})
-        stage_results[stage_id] = {
-            "title": result["title"],
-            "passed": result["passed"],
-            "summary": result["summary"],
-            "checks": [
-                {
-                    key: item[key]
-                    for key in ("label", "passed", "detail", "category", "next_action")
-                    if key in item
-                }
-                for item in result["checks"]
-            ],
-        }
+        if stage_id == "acceptance":
+            stage_results.update(prior_stage_results)
+        stage_results[stage_id] = _persistable_stage_result(result)
+        if stage_id == "acceptance" and result["passed"]:
+            state["passed_project_files"] = _passed_project_snapshot(root)
+            state["passed_stage_results"] = {
+                item["id"]: stage_results[item["id"]]
+                for item in course["stages"]
+                if item["id"] in stage_results
+            }
         _write_state(root, state)
     result["completed_stages"] = state.get("completed_stages", [])
     return result

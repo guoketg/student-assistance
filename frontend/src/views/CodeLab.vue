@@ -26,7 +26,20 @@
           <i :class="{ online: workspace?.virtual_env }"></i>
           {{ workspace?.virtual_env ? '.venv 已就绪' : terminalRunning ? '正在创建环境…' : '一键创建环境' }}
         </button>
-        <button class="ghost-action" @click="resetProject"><el-icon><RefreshRight /></el-icon> 新建项目</button>
+        <div class="project-state-actions" aria-label="项目状态跳转">
+          <button class="ghost-action" :disabled="capabilityBusy" @click="switchProjectState('initial')">
+            <el-icon><RefreshRight /></el-icon> 初始化项目
+          </button>
+          <button
+            class="ghost-action passed-state"
+            :disabled="capabilityBusy || !canSwitchToPassed"
+            :title="canSwitchToPassed ? '恢复到此前全部测试点通过的项目状态' : '需要先亲自通过一次实验推进'"
+            @click="switchProjectState('passed')"
+          >
+            <el-icon><CircleCheck /></el-icon> 全测试通过
+            <span v-if="!canSwitchToPassed">未解锁</span>
+          </button>
+        </div>
       </div>
     </header>
 
@@ -223,9 +236,9 @@
             <small>当前阶段 · 故障修复</small>
             <b>修复 solution.py 后，填写根因说明并提交判题</b>
           </div>
-          <button class="primary-action" :disabled="capabilityBusy" @click="defenseDialog = true">
+          <button class="primary-action" :disabled="capabilityBusy" @click="openRepairStage">
             <el-icon><CircleCheck /></el-icon>
-            填写说明并提交
+            {{ projectState === 'repair' ? '填写说明并提交' : '切换到故障项目' }}
           </button>
         </div>
         <div v-else-if="capabilityStatus === 'variant_pending'" class="stage-submit-banner variant">
@@ -235,7 +248,7 @@
           </div>
           <button class="primary-action" :disabled="variantBusy || capabilityBusy" @click="openVariantSubmission">
             <el-icon><MagicStick /></el-icon>
-            提交变式迁移
+            {{ projectState === 'variant' ? '提交变式迁移' : '切换到变式项目' }}
           </button>
         </div>
         <div class="editor-tabs">
@@ -253,9 +266,13 @@
           <button v-if="isMarkdownFile" class="preview-toggle-btn" :class="{ active: markdownPreview }" @click="toggleMarkdownPreview">
             <el-icon><component :is="markdownPreview ? 'Edit' : 'View'" /></el-icon>{{ markdownPreview ? '编辑' : '预览' }}
           </button>
+          <span v-if="activePath" class="editor-engine-badge">CodeMirror · {{ languageFor(activePath) }} · Ctrl+Space 补全</span>
+          <button v-if="activePath?.endsWith('.py')" class="editor-hint-button" title="显示 Python 代码提示" @click="editor?.showCompletions()">
+            <el-icon><MagicStick /></el-icon>代码提示
+          </button>
           <button class="save-button" :disabled="!activePath" @click="saveActiveFile"><el-icon><DocumentChecked /></el-icon>保存</button>
         </div>
-        <div v-show="activePath && !markdownPreview" ref="editorRef" class="monaco-host"></div>
+        <div v-show="activePath && !markdownPreview" ref="editorRef" class="code-editor-host"></div>
         <div v-if="activePath && markdownPreview && isMarkdownFile" class="markdown-preview" v-html="renderMarkdown(markdownPreviewContent)"></div>
         <div v-if="!activePath" class="welcome-editor">
           <div class="welcome-logo">A</div>
@@ -350,10 +367,10 @@
             rows="3"
             :disabled="!assistantRuntime.available"
             :placeholder="assistantRuntime.available ? '问项目、依赖、报错或框架 API…' : '配置模型后启用动态引导'"
-            @keydown.ctrl.enter.prevent="sendAssistant"
+            @keydown="handleAssistantKeydown"
           ></textarea>
           <div>
-            <span>{{ assistantRuntime.available ? 'Ctrl + Enter 发送 · Agent 会先观察再回答' : '当前仅提供左侧静态课程引导' }}</span>
+            <span>{{ assistantRuntime.available ? 'Enter 发送 · Ctrl + Enter 换行' : '当前仅提供左侧静态课程引导' }}</span>
             <button :disabled="assistantLoading || !assistantRuntime.available || !assistantQuestion.trim()" @click="sendAssistant"><el-icon><Promotion /></el-icon></button>
           </div>
         </div>
@@ -458,15 +475,26 @@
     <el-dialog v-model="variantDialog" width="760px" class="dark-dialog" :close-on-click-modal="false">
       <template #header><div class="dialog-title"><span>🔀 变式迁移</span><b>在新场景中检验真实掌握程度</b></div></template>
       <div class="variant-form">
+        <div class="variant-meta">
+          <span>新业务场景</span>
+          <span>新输入输出契约</span>
+          <span>独立测试评分</span>
+          <b v-if="capabilityStatus === 'verified'">{{ capabilitySession?.variant_score || 0 }} 分</b>
+        </div>
         <div class="variant-scenario-card">
           <h4>📖 变式场景</h4>
           <div class="variant-scenario-content" v-html="renderMarkdown(capabilitySession?.variant_scenario || '正在加载变式场景...')"></div>
         </div>
-        <p class="variant-instruction">
+        <div v-if="capabilityStatus === 'verified'" class="variant-result-card">
+          <b>{{ variantEvidence.tests_passed ? '全部迁移测试通过' : '迁移任务已评分' }}</b>
+          <span>通过 {{ variantEvidence.passed_count || 0 }} / {{ variantEvidence.total || 0 }} 个测试点</span>
+          <p>本次结果已经写入能力报告。你仍可查看场景要求和最终得分，用于复盘不同业务约束下的实现取舍。</p>
+        </div>
+        <p v-else class="variant-instruction">
           请在 <b>solution.py</b> 中实现上述变式函数。你可以复用原有代码，但必须适应新的输入/输出契约。
           完成后点击下方按钮提交判题。
         </p>
-        <div class="variant-actions">
+        <div v-if="capabilityStatus !== 'verified'" class="variant-actions">
           <button class="primary-action dialog-submit" :disabled="variantBusy" @click="handleVariantSubmit">
             <el-icon v-if="variantBusy" class="is-loading"><Loading /></el-icon>
             <el-icon v-else><MagicStick /></el-icon>
@@ -520,13 +548,23 @@
         </div>
       </div>
       <div v-else-if="capabilityStatus === 'variant_pending'" class="verified-report">
-        <div class="score-ring ok">{{ capabilitySession?.repair_score || 0 }}</div>
-        <h2>故障修复已提交</h2>
-        <p>本次修复已完成评分，测试结果只影响分数、不阻塞流程。接下来完成<b>变式迁移</b>，在新场景中检验掌握程度。</p>
-        <button class="primary-action" style="margin-top:12px;" @click="defenseDialog = false; variantDialog = true; ensureVariantScenario()">
-          🔀 开始变式迁移
-        </button>
-        <button class="outline-button" style="margin-left:8px;" @click="openReviewDialog">📋 查看答辩回顾</button>
+        <div :class="['score-ring', repairEvidence.tests_passed ? 'ok' : 'low']">{{ capabilitySession?.repair_score || 0 }}</div>
+        <h2>{{ repairEvidence.tests_passed ? '故障已修复并完成评分' : '本次修复仍有未通过项' }}</h2>
+        <p>无论本次是否修好，都可以重新挑战故障修复，或带着当前得分继续变式迁移。</p>
+        <div class="repair-result-grid">
+          <div><small>测试恢复</small><b>{{ repairEvidence.test_score || 0 }} / 80</b></div>
+          <div><small>根因说明</small><b>{{ repairEvidence.explanation_score || 0 }} / 20</b></div>
+          <div><small>通过用例</small><b>{{ repairEvidence.passed_count || 0 }} / {{ repairEvidence.total || 0 }}</b></div>
+        </div>
+        <div class="repair-choice-actions">
+          <button class="outline-button" :disabled="capabilityBusy" @click="retryRepairAttempt">
+            <el-icon><RefreshRight /></el-icon> 重新进行故障修复
+          </button>
+          <button class="primary-action" :disabled="capabilityBusy" @click="continueToVariant">
+            <el-icon><MagicStick /></el-icon> 继续变式迁移
+          </button>
+        </div>
+        <button class="text-review-button" @click="openReviewDialog">📋 查看评分详情与答辩回顾</button>
       </div>
       <div v-else class="verified-report">
         <div class="score-ring">{{ capabilitySession?.report?.total_score || 100 }}</div>
@@ -552,7 +590,16 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import * as monaco from 'monaco-editor'
+import { basicSetup } from 'codemirror'
+import { autocompletion, completeFromList, snippetCompletion, startCompletion } from '@codemirror/autocomplete'
+import { indentWithTab } from '@codemirror/commands'
+import { Compartment, EditorState } from '@codemirror/state'
+import { keymap, EditorView } from '@codemirror/view'
+import { python } from '@codemirror/lang-python'
+import { markdown } from '@codemirror/lang-markdown'
+import { json } from '@codemirror/lang-json'
+import { javascript } from '@codemirror/lang-javascript'
+import { oneDark } from '@codemirror/theme-one-dark'
 import {
   askLabAssistant, checkLabStage, createLabDirectory, deleteLabEntry, duplicateLabEntry,
   getLabWorkspace, listLabEntries, moveLabEntry, readLabFile, saveLabFile, streamLabTerminal,
@@ -562,7 +609,8 @@ import { bindCodeBlockActions, renderMarkdown } from '../composables/useCodeBloc
 import LabFileTree from '../components/LabFileTree.vue'
 import {
   getCapabilitySession, markCapabilityCodePassed, recordCapabilityEvents, startCapabilitySession,
-  submitCapabilityDefense, submitCapabilityRepair,
+  submitCapabilityDefense, submitCapabilityRepair, retryCapabilityRepair,
+  switchCapabilityProjectState,
   getSessionReview,
   generateVariant, submitVariant,
 } from '../api/capability'
@@ -660,6 +708,13 @@ const variantCode = ref('')
 const variantBusy = ref(false)
 const variantDialog = ref(false)
 const capabilityStatus = computed(() => capabilitySession.value?.status || 'coding')
+const projectState = computed(() => workspace.value?.project_state || 'initial')
+const canSwitchToPassed = computed(() => Boolean(
+  workspace.value?.state_options?.can_switch_to_passed
+  || (capabilitySession.value?.original_code && Number(capabilitySession.value?.code_score) >= 100),
+))
+const repairEvidence = computed(() => capabilitySession.value?.report?.repair_evidence || {})
+const variantEvidence = computed(() => capabilitySession.value?.report?.variant_evidence || {})
 const defenseGradingStatus = computed(() => capabilitySession.value?.defense_grading_status || 'not_started')
 const defenseQuestions = computed(() => capabilitySession.value?.defense_questions || [])
 const acceptancePassed = computed(() => completedStages.value.includes('acceptance'))
@@ -706,7 +761,9 @@ const capabilityStepIndex = computed(() => ({
 
 const capabilitySteps = computed(() => {
   const activeIndex = capabilityStepIndex.value
-  const scoreOrNull = value => Number(value) > 0 ? Math.round(Number(value)) : null
+  const scoreOrNull = (value, completed = false) => completed || Number(value) > 0
+    ? Math.round(Number(value) || 0)
+    : null
   const stageTotal = Math.max(stages.value.length, 1)
   const definitions = [
     {
@@ -732,18 +789,24 @@ const capabilitySteps = computed(() => {
     {
       id: 'repair',
       label: '故障修复',
-      detail: capabilitySession.value?.repair_score
+      detail: repairEvidence.value.tests_passed !== undefined
         ? '故障定位证据已保存'
         : '定位并修复注入故障',
-      score: scoreOrNull(capabilitySession.value?.repair_score),
+      score: scoreOrNull(
+        capabilitySession.value?.repair_score,
+        repairEvidence.value.tests_passed !== undefined,
+      ),
     },
     {
       id: 'variant',
       label: '变式迁移',
-      detail: capabilitySession.value?.variant_score
+      detail: variantEvidence.value.tests_passed !== undefined
         ? '新场景验证已完成'
         : '在新约束下独立实现',
-      score: scoreOrNull(capabilitySession.value?.variant_score),
+      score: scoreOrNull(
+        capabilitySession.value?.variant_score,
+        variantEvidence.value.tests_passed !== undefined,
+      ),
     },
   ]
   return definitions.map((step, index) => ({
@@ -913,37 +976,151 @@ function showTerminal() {
   focusTerminal()
 }
 
+class LabTextModel {
+  constructor(value = '', language = 'text') {
+    this.value = String(value)
+    this.language = language
+  }
+  getValue() { return this.value }
+  getValueLength() { return this.value.length }
+  setValue(value) {
+    this.value = String(value)
+    if (models.get(activePath.value) === this) editor?.setModel(this)
+  }
+  dispose() {}
+}
+
+const languageCompartment = new Compartment()
+let currentEditorModel = null
+let suppressEditorChange = false
+
+const pythonCompletionSource = completeFromList([
+  snippetCompletion('def ${name}(${params}):\n\t${pass}', { label: 'def', detail: '定义函数', type: 'keyword' }),
+  snippetCompletion('class ${Name}:\n\tdef __init__(self${params}):\n\t\t${pass}', { label: 'class', detail: '定义类', type: 'keyword' }),
+  snippetCompletion('if ${condition}:\n\t${pass}', { label: 'if', detail: '条件分支', type: 'keyword' }),
+  snippetCompletion('for ${item} in ${items}:\n\t${pass}', { label: 'for', detail: '遍历循环', type: 'keyword' }),
+  snippetCompletion('try:\n\t${pass}\nexcept ${Exception} as exc:\n\t${pass}', { label: 'try', detail: '异常处理', type: 'keyword' }),
+  snippetCompletion('with ${expression} as ${name}:\n\t${pass}', { label: 'with', detail: '上下文管理', type: 'keyword' }),
+  ...['return', 'raise', 'import', 'from', 'as', 'elif', 'else', 'while', 'break', 'continue', 'True', 'False', 'None']
+    .map(label => ({ label, type: 'keyword' })),
+  ...['len', 'range', 'enumerate', 'zip', 'sorted', 'sum', 'min', 'max', 'isinstance', 'str', 'int', 'float', 'list', 'dict', 'set', 'tuple', 'print']
+    .map(label => ({ label, type: 'function', apply: `${label}()` })),
+])
+
+function languageExtension(path = '') {
+  const language = languageFor(path)
+  if (language === 'python') {
+    const support = python()
+    return [support, support.language.data.of({ autocomplete: pythonCompletionSource })]
+  }
+  if (language === 'markdown') return markdown()
+  if (language === 'json') return json()
+  if (language === 'javascript' || language === 'typescript') {
+    return javascript({ typescript: language === 'typescript' })
+  }
+  return []
+}
+
+function handleEditorContentChange() {
+  if (!activePath.value || !currentEditorModel) return
+  dirtyFiles.add(activePath.value)
+  if (autoSaveTimer) window.clearTimeout(autoSaveTimer)
+  autoSaveTimer = window.setTimeout(() => {
+    if (activePath.value && dirtyFiles.has(activePath.value)) saveActiveFile(true)
+  }, AUTO_SAVE_DELAY)
+  const now = Date.now()
+  if (now - lastEditSnapshotAt >= 10_000) {
+    lastEditSnapshotAt = now
+    queueLearningEvent('edit', {
+      length: currentEditorModel.getValueLength(),
+      source: activePath.value,
+    })
+  }
+}
+
 function createEditor() {
   if (editor || !editorRef.value) return
-  editor = monaco.editor.create(editorRef.value, {
-    theme: 'vs-dark', automaticLayout: true, fontSize: 15, lineHeight: 24,
-    fontFamily: "'JetBrains Mono', 'Cascadia Code', Consolas, monospace",
-    minimap: { enabled: true, scale: 0.8 }, padding: { top: 16, bottom: 16 },
-    smoothScrolling: true, cursorSmoothCaretAnimation: 'on', wordWrap: 'off',
-    renderWhitespace: 'selection', bracketPairColorization: { enabled: true },
-    guides: { bracketPairs: true, indentation: true }, scrollBeyondLastLine: false,
+  const view = new EditorView({
+    parent: editorRef.value,
+    state: EditorState.create({
+      doc: '',
+      extensions: [
+        basicSetup,
+        oneDark,
+        languageCompartment.of(languageExtension('')),
+        autocompletion({
+          activateOnTyping: true,
+          override: [context => activePath.value.endsWith('.py') ? pythonCompletionSource(context) : null],
+        }),
+        keymap.of([
+          indentWithTab,
+          { key: 'Ctrl-Space', run: startCompletion },
+          { key: 'Mod-Space', run: startCompletion },
+          { key: 'Mod-s', run: () => { saveActiveFile(); return true } },
+        ]),
+        EditorState.tabSize.of(4),
+        EditorView.lineWrapping,
+        EditorView.theme({
+          '&': { height: '100%', fontSize: '14px', backgroundColor: '#0b111d' },
+          '.cm-scroller': {
+            fontFamily: "'JetBrains Mono', 'Cascadia Code', Consolas, monospace",
+            lineHeight: '1.65',
+            padding: '12px 0 40px',
+          },
+          '.cm-content': { caretColor: '#f4f7ff' },
+          '.cm-gutters': { backgroundColor: '#0b111d', borderRight: '1px solid #1f2a3b' },
+          '.cm-activeLine': { backgroundColor: 'rgba(104, 91, 255, .08)' },
+          '.cm-activeLineGutter': { backgroundColor: 'rgba(104, 91, 255, .12)' },
+          '.cm-tooltip-autocomplete': { border: '1px solid #3a4962' },
+        }),
+        EditorView.domEventHandlers({
+          paste: event => {
+            queueLearningEvent('paste', {
+              length: event.clipboardData?.getData('text/plain')?.length || 0,
+              source: activePath.value,
+            })
+          },
+        }),
+        EditorView.updateListener.of(update => {
+          if (!update.docChanged || suppressEditorChange || !currentEditorModel) return
+          currentEditorModel.value = update.state.doc.toString()
+          handleEditorContentChange()
+        }),
+      ],
+    }),
   })
-  editor.onDidChangeModelContent(() => {
-    if (!activePath.value) return
-    dirtyFiles.add(activePath.value)
-    // 自动保存：停止输入 1.5 秒后自动保存
-    if (autoSaveTimer) window.clearTimeout(autoSaveTimer)
-    autoSaveTimer = window.setTimeout(() => {
-      if (activePath.value && dirtyFiles.has(activePath.value)) {
-        saveActiveFile(true)
-      }
-    }, AUTO_SAVE_DELAY)
-    const now = Date.now()
-    if (now - lastEditSnapshotAt >= 10_000) {
-      lastEditSnapshotAt = now
-      const model = models.get(activePath.value)
-      queueLearningEvent('edit', {
-        length: model?.getValueLength() || 0,
-        source: activePath.value,
+
+  editor = {
+    layout: () => view.requestMeasure(),
+    focus: () => view.focus(),
+    setModel(model) {
+      currentEditorModel = model || null
+      suppressEditorChange = true
+      view.dispatch({
+        changes: { from: 0, to: view.state.doc.length, insert: model?.getValue() || '' },
+        effects: languageCompartment.reconfigure(languageExtension(activePath.value)),
+        selection: { anchor: 0 },
       })
-    }
-  })
-  editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS, saveActiveFile)
+      suppressEditorChange = false
+    },
+    getSelection: () => ({
+      from: view.state.selection.main.from,
+      to: view.state.selection.main.to,
+    }),
+    executeEdits(_source, edits) {
+      const edit = edits?.[0]
+      if (!edit) return
+      view.dispatch({
+        changes: { from: edit.range.from, to: edit.range.to, insert: edit.text },
+        selection: { anchor: edit.range.from + edit.text.length },
+      })
+    },
+    showCompletions: () => {
+      view.focus()
+      return startCompletion(view)
+    },
+    dispose: () => view.destroy(),
+  }
 }
 
 function disposeModels() {
@@ -955,6 +1132,8 @@ function syncFiles(payload) {
   files.value = payload.files || []
   directories.value = payload.directories || []
   completedStages.value = payload.completed_stages || []
+  Object.keys(stageResults).forEach(key => delete stageResults[key])
+  Object.assign(stageResults, payload.stage_results || {})
   terminalActiveEnv.value = payload.active_env || ''
   terminalCwd.value = payload.terminal_cwd || ''
   assistantRuntime.value = {
@@ -965,8 +1144,7 @@ function syncFiles(payload) {
   }
   disposeModels()
   for (const file of files.value) {
-    const uri = monaco.Uri.parse(`inmemory://agent-lab/${exerciseId.value}/${file.path}`)
-    models.set(file.path, monaco.editor.createModel(file.content, languageFor(file.path), uri))
+    models.set(file.path, new LabTextModel(file.content, languageFor(file.path)))
   }
   dirtyFiles.clear()
 }
@@ -1017,8 +1195,7 @@ async function openExplorerFile(path) {
       const file = await readLabFile(exerciseId.value, path)
       if (file.binary) return ElMessage.info(file.message || '该文件无法作为文本预览')
       files.value.push({ path, content: file.content })
-      const uri = monaco.Uri.parse(`inmemory://agent-lab/${exerciseId.value}/${path}`)
-      models.set(path, monaco.editor.createModel(file.content, languageFor(path), uri))
+      models.set(path, new LabTextModel(file.content, languageFor(path)))
     } catch (error) {
       return ElMessage.error(error.response?.data?.detail || '文件读取失败')
     }
@@ -1143,8 +1320,7 @@ async function createFile(basePath = '') {
     const file = { path, content: '' }
     files.value.push(file)
     files.value.sort((a, b) => a.path.localeCompare(b.path))
-    const uri = monaco.Uri.parse(`inmemory://agent-lab/${exerciseId.value}/${path}`)
-    models.set(path, monaco.editor.createModel('', languageFor(path), uri))
+    models.set(path, new LabTextModel('', languageFor(path)))
     const parent = parentPath(path)
     await loadExplorerDirectory(parent, true)
     if (parent) expandedDirectories.add(parent)
@@ -1314,15 +1490,81 @@ async function contextRunPython() {
 }
 
 async function resetProject() {
+  await switchProjectState('initial')
+}
+
+const projectStateCopy = {
+  initial: {
+    title: '切换到初始化项目',
+    message: '项目文件将恢复到本关最初状态；历史成绩和“曾经通过”记录会保留，但当前工作区文件会被替换。',
+    confirm: '恢复初始化状态',
+  },
+  passed: {
+    title: '切换到全测试通过项目',
+    message: '将恢复你此前亲自通过时的完整项目文件、solution.py 和每个阶段的测试结果；本地 .env 与 .venv 会保留。',
+    confirm: '恢复通过状态',
+  },
+  repair: {
+    title: '进入故障修复项目',
+    message: '系统会把代表性故障真正写入 solution.py 并刷新工作区。当前代码会被替换；如果本关已经完成，也会重新打开故障修复阶段供你再次提交评分。',
+    confirm: '切换并开始修复',
+  },
+  variant: {
+    title: '进入变式迁移项目',
+    message: '系统会把项目切换到新的业务场景，生成独立的 solution.py 骨架和 VARIANT_TASK.md；如果本关已经完成，也会重新打开变式迁移阶段供你再次提交评分。',
+    confirm: '切换到变式项目',
+  },
+}
+
+async function switchProjectState(targetState, options = {}) {
+  if (projectState.value === targetState && ['repair', 'variant'].includes(targetState) && !options.force) return true
+  if (targetState === 'passed' && !canSwitchToPassed.value) {
+    ElMessage.warning('请先亲自完成并通过一次实验推进，才能使用“全测试通过”状态')
+    return false
+  }
+  const copy = projectStateCopy[targetState]
+  if (!copy) return false
   try {
-    await ElMessageBox.confirm('这会清空本关工作区并重新创建教学项目，现有文件无法恢复。', '新建项目', { type: 'warning', confirmButtonText: '重新创建' })
+    if (!options.confirmed) {
+      await ElMessageBox.confirm(copy.message, copy.title, {
+        type: targetState === 'initial' ? 'warning' : 'info',
+        confirmButtonText: copy.confirm,
+        cancelButtonText: '保持当前项目',
+      })
+    }
+    capabilityBusy.value = true
+    await saveAll()
+    const session = capabilitySession.value?.id
+      ? capabilitySession.value
+      : await ensureCapabilitySession()
+    const result = await switchCapabilityProjectState(session.id, targetState)
+    capabilitySession.value = { ...capabilitySession.value, ...(result.session || {}) }
     activePath.value = ''
     openTabs.value = []
     terminalLines.value = []
     Object.keys(stageResults).forEach(key => delete stageResults[key])
-    localStorage.removeItem(`lab_hint_progress:${exerciseId.value}`)
-    await loadWorkspace(true)
-  } catch (_) { /* cancelled */ }
+    if (targetState === 'initial') localStorage.removeItem(`lab_hint_progress:${exerciseId.value}`)
+    await loadWorkspace(false)
+    terminalLines.value.push({
+      type: 'status',
+      text: `✓ 项目已刷新为“${copy.title.replace('切换到', '')}”状态`,
+    })
+    if (targetState === 'repair') {
+      terminalLines.value.push({ type: 'status', text: '请运行 python -m lab_test，依据失败用例定位故障。' })
+      showTerminal()
+    }
+    if (targetState === 'variant') {
+      terminalLines.value.push({ type: 'status', text: '请先阅读 VARIANT_TASK.md，再在全新的 solution.py 中完成迁移任务。' })
+    }
+    ElMessage.success(`项目已切换并刷新：${copy.title.replace('切换到', '')}`)
+    return true
+  } catch (error) {
+    if (error === 'cancel' || error === 'close') return false
+    ElMessage.error(error.response?.data?.detail || error.message || '项目状态切换失败')
+    return false
+  } finally {
+    capabilityBusy.value = false
+  }
 }
 
 async function insertStarter() {
@@ -1335,8 +1577,7 @@ async function insertStarter() {
   if (existing) existing.setValue(course.value.starter_code || '')
   else {
     files.value.push({ path: 'solution.py', content: course.value.starter_code || '' })
-    const uri = monaco.Uri.parse(`inmemory://agent-lab/${exerciseId.value}/solution.py`)
-    models.set('solution.py', monaco.editor.createModel(course.value.starter_code || '', 'python', uri))
+    models.set('solution.py', new LabTextModel(course.value.starter_code || '', 'python'))
   }
   dirtyFiles.delete('solution.py')
   openFile('solution.py')
@@ -1349,6 +1590,14 @@ async function checkStage(stage) {
     const result = await checkLabStage(exerciseId.value, stage.id)
     stageResults[stage.id] = result
     completedStages.value = result.completed_stages || []
+    if (stage.id === 'acceptance' && result.passed && workspace.value) {
+      workspace.value.project_state = 'passed'
+      workspace.value.state_options = {
+        ...(workspace.value.state_options || {}),
+        can_switch_to_passed: true,
+        acceptance_ever_passed: true,
+      }
+    }
     queueLearningEvent('stage_check', {
       stage_id: stage.id,
       passed: result.passed,
@@ -1613,6 +1862,13 @@ async function resetChat() {
 
 function askQuick(text) { assistantQuestion.value = text; sendAssistant() }
 
+function handleAssistantKeydown(event) {
+  if (event.isComposing || event.key !== 'Enter') return
+  if (event.ctrlKey) return
+  event.preventDefault()
+  sendAssistant()
+}
+
 async function sendAssistant() {
   const question = assistantQuestion.value.trim()
   if (!assistantRuntime.value.available) return goToModelSetup()
@@ -1627,7 +1883,9 @@ async function sendAssistant() {
   assistantLoading.value = true
   scrollChat()
   // Push a placeholder assistant message for streaming
-  const streamMsg = { role: 'assistant', content: '', toolCalls: [], observations: [] }
+  // Keep the streamed message itself reactive. Mutating the raw object after it
+  // was inserted into a reactive array can otherwise delay the UI until "done".
+  const streamMsg = reactive({ role: 'assistant', content: '', toolCalls: [], observations: [] })
   chatMessages.value.push(streamMsg)
   let workspaceChanged = false
 
@@ -1724,8 +1982,7 @@ async function handleTopAction() {
     return
   }
   if (capabilityStatus.value === 'variant_pending') {
-    await ensureVariantScenario()
-    variantDialog.value = true
+    await openVariantSubmission()
     return
   }
   if (capabilityStatus.value === 'defense_pending') {
@@ -1733,7 +1990,7 @@ async function handleTopAction() {
     return
   }
   if (capabilityStatus.value === 'repair_pending') {
-    defenseDialog.value = true
+    await openRepairStage()
     return
   }
   if (!acceptancePassed.value) {
@@ -1762,10 +2019,57 @@ async function ensureVariantScenario() {
 
 async function openVariantSubmission() {
   await ensureVariantScenario()
+  const reopening = capabilityStatus.value === 'verified'
+  if (projectState.value !== 'variant' || reopening) {
+    const switched = await switchProjectState('variant', { force: reopening })
+    if (!switched) return
+  }
   variantDialog.value = true
 }
 
+async function continueToVariant() {
+  defenseDialog.value = false
+  await openVariantSubmission()
+}
+
+async function openRepairStage() {
+  const reopening = capabilityStatus.value === 'verified'
+  if (projectState.value !== 'repair' || reopening) {
+    await switchProjectState('repair', { force: reopening })
+    return
+  }
+  defenseDialog.value = true
+}
+
+async function retryRepairAttempt() {
+  capabilityBusy.value = true
+  try {
+    const result = await retryCapabilityRepair(capabilitySession.value.id)
+    repairExplanation.value = ''
+    capabilitySession.value = { ...capabilitySession.value, ...result, status: 'repair_pending' }
+    defenseDialog.value = false
+    await switchProjectState('repair', { confirmed: true, force: true })
+    terminalLines.value.push(
+      { type: 'status', text: '━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━' },
+      { type: 'status', text: `🔁 已开始第 ${result.retry_attempt || 2} 次故障修复` },
+      { type: 'status', text: `上次得分：${result.previous_repair_score || 0} 分（评分记录已保留）` },
+      { type: 'status', text: `故障描述：${result.mutation_description || capabilitySession.value?.mutation_description || ''}` },
+      { type: 'status', text: '👉 代表性故障已重新写入 solution.py，请运行 python -m lab_test 后再次定位和修复' },
+      { type: 'status', text: '━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━' },
+    )
+    showTerminal()
+    ElMessage.success('已保留上次得分并重新注入故障，可以开始下一次修复')
+  } catch (error) {
+    ElMessage.error(error.response?.data?.detail || error.message || '重新开始故障修复失败')
+  } finally {
+    capabilityBusy.value = false
+  }
+}
+
 async function handleVariantSubmit() {
+  if (projectState.value !== 'variant') {
+    return ElMessage.warning('请先确认切换到变式迁移项目状态，再提交代码')
+  }
   const code = variantCode.value.trim() || models.get('solution.py')?.getValue() || ''
   if (!code.trim()) return ElMessage.warning('请先在编辑器中编写变式代码')
   variantBusy.value = true
@@ -1825,16 +2129,16 @@ async function openCapabilityStep(stepId) {
     return
   }
   if (stepId === 'repair') {
-    if (capabilityStatus.value === 'repair_pending') {
-      defenseDialog.value = true
+    if (['repair_pending', 'variant_pending', 'verified'].includes(capabilityStatus.value)
+        && capabilitySession.value?.mutation_code) {
+      await openRepairStage()
     } else if (Number(capabilitySession.value?.repair_score) > 0) {
       await openReviewDialog()
     }
     return
   }
-  if (stepId === 'variant' && capabilityStatus.value === 'variant_pending') {
-    await ensureVariantScenario()
-    variantDialog.value = true
+  if (stepId === 'variant' && ['variant_pending', 'verified'].includes(capabilityStatus.value)) {
+    await openVariantSubmission()
   }
 }
 
@@ -1885,31 +2189,30 @@ async function submitDefenseAnswers() {
     capabilitySession.value = result
 
     if (result.defense_passed) {
-      // 答辩提交后立即持久化故障现场；AI 评分在后台异步补齐。
-      await saveLabFile(exerciseId.value, 'solution.py', result.mutation_code)
-      models.get('solution.py')?.setValue(result.mutation_code)
-      dirtyFiles.delete('solution.py')
-      openFile('solution.py')
       terminalLines.value.push(
         { type: 'status', text: '━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━' },
-        { type: 'status', text: '🔧 故障已注入到 solution.py' },
+        { type: 'status', text: '🔧 故障修复阶段已解锁，当前项目尚未改变' },
         { type: 'status', text: `故障描述：${result.mutation_description}` },
         { type: 'status', text: '' },
-        { type: 'status', text: '👉 请在终端运行 python -m lab_test 查看哪些测试失败' },
+        { type: 'status', text: '👉 点击顶部“故障修复”，确认后系统才会切换并刷新故障项目' },
+        { type: 'status', text: '👉 切换完成后运行 python -m lab_test 查看哪些测试失败' },
         { type: 'status', text: '👉 阅读 test 输出中的「输入/期望/实际」信息来定位故障' },
-        { type: 'status', text: '👉 修复后从顶部进度条进入「故障修复」填写根因' },
         { type: 'status', text: '━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━' },
       )
     }
     defenseDialog.value = false
     startDefenseGradingPolling()
-    ElMessage.success('原理答辩已完成，故障修复已解锁；AI 评分将在后台自动更新')
+    ElMessage.success('原理答辩已完成；点击“故障修复”确认切换项目后再开始修复')
   } catch (error) {
     ElMessage.error(error.response?.data?.detail || error.message || '答辩提交失败，请稍后重试')
   } finally { capabilityBusy.value = false }
 }
 
 async function submitRepairCode() {
+  if (projectState.value !== 'repair') {
+    defenseDialog.value = false
+    return openRepairStage()
+  }
   if (repairExplanation.value.trim().length < 20) {
     defenseDialog.value = true
     return ElMessage.warning('请先在能力验证窗口用至少20字说明故障根因')
@@ -1986,7 +2289,7 @@ button { font:inherit; }
 .brand-area { gap:10px; min-width:0; }.icon-button { width:34px;height:34px;border:0;border-radius:8px;color:#9aa9bd;background:transparent;cursor:pointer;font-size:18px }.icon-button:hover{background:#1b2639;color:#fff}
 .brand-mark,.welcome-logo { display:grid;place-items:center;background:linear-gradient(135deg,#8b75ff,#4c7dff);color:white;font-weight:900;box-shadow:0 0 24px rgba(109,93,252,.35) }.brand-mark{width:31px;height:31px;border-radius:9px}
 .project-heading { flex-direction:column;align-items:flex-start!important;min-width:0}.project-heading strong{font-size:14px}.project-heading span{font-size:11px;color:var(--muted);max-width:430px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.top-actions { gap:9px }.layout-switcher{display:flex;align-items:center;gap:2px;padding:3px;border:1px solid #2b3749;border-radius:7px;background:#0a111d}.layout-switcher button{display:grid;width:30px;height:26px;place-items:center;border:0;border-radius:5px;color:#8794a7;background:transparent;cursor:pointer}.layout-switcher button:hover,.layout-switcher button.active{color:#eef3fb;background:#202c40}.layout-glyph{position:relative;display:block;width:16px;height:13px;border:2px solid currentColor}.layout-glyph::before,.layout-glyph::after{position:absolute;top:0;bottom:0;width:2px;background:currentColor;content:""}.layout-glyph.standard::before{left:3px}.layout-glyph.standard::after{right:3px}.layout-glyph.project::before{left:4px}.layout-glyph.project::after{display:none}.layout-glyph.focus::before,.layout-glyph.focus::after{display:none}.layout-glyph.pair::before{left:6px}.layout-glyph.pair::after{display:none}.environment-pill{gap:7px;color:#e8c27d;font-size:12px;padding:7px 10px;background:#1e1b19;border:1px solid #55452e;border-radius:7px;cursor:pointer}.environment-pill:hover:not(:disabled){color:#ffe0a3;border-color:#8d6d38;background:#2a241c}.environment-pill.ready,.environment-pill:disabled.ready{color:#a9b6ca;background:#111c2d;border-color:#26354c;cursor:default}.environment-pill:disabled:not(.ready){cursor:wait}.environment-pill i,.agent-header span i{width:7px;height:7px;background:#f0a948;border-radius:50%}.environment-pill i.online,.agent-header span i{background:#4bd39b;box-shadow:0 0 8px #4bd39b}
+.top-actions { gap:9px }.project-state-actions{display:flex;align-items:center;gap:5px}.project-state-actions .ghost-action{padding:7px 9px;font-size:11px}.project-state-actions .passed-state{border-color:#2b5a49;color:#a7ddc5}.project-state-actions .passed-state span{padding:1px 4px;border-radius:6px;color:#7b8799;background:#1a2433;font-size:8px}.project-state-actions button:disabled{opacity:.5;cursor:not-allowed}.layout-switcher{display:flex;align-items:center;gap:2px;padding:3px;border:1px solid #2b3749;border-radius:7px;background:#0a111d}.layout-switcher button{display:grid;width:30px;height:26px;place-items:center;border:0;border-radius:5px;color:#8794a7;background:transparent;cursor:pointer}.layout-switcher button:hover,.layout-switcher button.active{color:#eef3fb;background:#202c40}.layout-glyph{position:relative;display:block;width:16px;height:13px;border:2px solid currentColor}.layout-glyph::before,.layout-glyph::after{position:absolute;top:0;bottom:0;width:2px;background:currentColor;content:""}.layout-glyph.standard::before{left:3px}.layout-glyph.standard::after{right:3px}.layout-glyph.project::before{left:4px}.layout-glyph.project::after{display:none}.layout-glyph.focus::before,.layout-glyph.focus::after{display:none}.layout-glyph.pair::before{left:6px}.layout-glyph.pair::after{display:none}.environment-pill{gap:7px;color:#e8c27d;font-size:12px;padding:7px 10px;background:#1e1b19;border:1px solid #55452e;border-radius:7px;cursor:pointer}.environment-pill:hover:not(:disabled){color:#ffe0a3;border-color:#8d6d38;background:#2a241c}.environment-pill.ready,.environment-pill:disabled.ready{color:#a9b6ca;background:#111c2d;border-color:#26354c;cursor:default}.environment-pill:disabled:not(.ready){cursor:wait}.environment-pill i,.agent-header span i{width:7px;height:7px;background:#f0a948;border-radius:50%}.environment-pill i.online,.agent-header span i{background:#4bd39b;box-shadow:0 0 8px #4bd39b}
 .ghost-action,.primary-action,.outline-button{gap:7px;border-radius:7px;padding:8px 12px;cursor:pointer;border:1px solid #34435a}.ghost-action{color:#c3cede;background:#111a29}.primary-action{color:#fff;border-color:#7768ff;background:linear-gradient(135deg,#725fff,#526dff);box-shadow:0 5px 18px rgba(86,91,255,.22)}.primary-action:disabled{opacity:.55;cursor:not-allowed}
 .capability-progress{height:70px;box-sizing:border-box;display:grid;grid-template-columns:155px minmax(500px,1fr) 190px;align-items:center;gap:16px;padding:8px 14px;border-bottom:1px solid #2a3850;background:linear-gradient(90deg,#0d1626,#10192a 58%,#0b1422)}
 .flow-title{display:flex;flex-direction:column;padding-right:15px;border-right:1px solid #27344a}.flow-title small{color:#6f7f98;font-size:9px;letter-spacing:.12em}.flow-title b{margin-top:4px;color:#dce5f4;font-size:11px;line-height:1.35}
@@ -2004,7 +2307,7 @@ button { font:inherit; }
 .lesson-intro{padding:16px;border-bottom:1px solid var(--line)}.lesson-intro>span{font-size:10px;color:#a99fff;background:#27224c;padding:4px 7px;border-radius:10px}.lesson-intro h3{font-size:15px;margin:11px 0 7px}.lesson-intro p{font-size:12px;line-height:1.65;color:#8795aa;margin:0;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}.stage-list{overflow:auto;padding:8px}.stage-card{margin-bottom:7px;border:1px solid #232f42;border-radius:8px;background:#101827;overflow:hidden}.stage-card.open{border-color:#554ca0}.stage-card.done{border-color:#265443}.stage-heading{width:100%;display:flex;align-items:center;gap:9px;padding:10px;border:0;color:#d2dbe9;background:transparent;text-align:left;cursor:pointer}.stage-heading>span:nth-child(2){flex:1;min-width:0}.stage-heading b,.stage-heading small{display:block}.stage-heading b{font-size:12px}.stage-heading small{margin-top:3px;font-size:10px;color:#75839a;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.stage-heading>svg{font-size:11px}.stage-number{width:23px;height:23px;display:grid;place-items:center;border-radius:50%;background:#25304a;color:#a9b4c6;font-size:11px}.stage-card.done .stage-number{background:#174a38;color:#65e0ac}.stage-body{padding:0 11px 12px}.stage-body>p{font-size:11px;color:#9ba8bb;line-height:1.65}.command-chip{display:flex;align-items:center;padding:7px 8px;border:1px solid #26354b;border-radius:6px;background:#080f1b}.command-chip code{flex:1;color:#8fd5b7;font-size:10px;overflow:hidden;text-overflow:ellipsis}.command-chip button{border:0;color:#a99fff;background:transparent;font-size:10px;cursor:pointer}.full{width:100%;justify-content:center;margin-top:8px;color:#bbb5ff;background:transparent}.check-button{width:100%;display:flex;justify-content:center;align-items:center;gap:6px;margin-top:8px;padding:8px;border:0;border-radius:6px;color:#fff;background:#5c52d9;font-size:11px;cursor:pointer}.check-result{margin-top:9px;padding:7px;border-radius:6px;background:#2b1920}.check-result.passed{background:#122d26}.check-result>div{display:flex;gap:7px;padding:4px}.check-result>div>span{color:#ff8797}.check-result.passed>div>span{color:#57d9a1}.check-result p{margin:0}.check-result b,.check-result small{display:block;font-size:10px}.check-result small{color:#8b97aa;margin-top:2px;line-height:1.4}
 .lesson-labels{display:flex;flex-wrap:wrap;gap:5px}.lesson-labels span,.lesson-labels em{padding:3px 6px;border-radius:10px;font-size:9px;font-style:normal}.lesson-labels span{color:#a99fff;background:#27224c}.lesson-labels em{color:#8fcdb2;background:#153127}.lesson-intro>p{font-size:11px}.learning-contract{display:grid;gap:6px;margin-top:10px}.learning-contract>div{padding:7px 8px;border:1px solid #243149;border-radius:6px;background:#0b1321}.learning-contract small,.learning-contract b{display:block}.learning-contract small{color:#69778d;font-size:8px;text-transform:uppercase;letter-spacing:.05em}.learning-contract b{margin-top:3px;color:#bac6d7;font-size:9px;line-height:1.45}.contract-details{margin-top:8px;border-top:1px solid #253149;padding-top:7px}.contract-details summary{color:#9e95ff;font-size:9px;cursor:pointer}.contract-details pre{max-height:130px;margin:7px 0;padding:7px;overflow:auto;border-radius:5px;color:#b8c5d7;background:#080f1b;font:9px/1.5 'Cascadia Code',Consolas,monospace;white-space:pre-wrap}.contract-details ul{margin:5px 0 0;padding-left:16px;color:#8997ab;font-size:9px;line-height:1.55}.stage-list{flex:1;min-height:0}.stage-card.current{border-color:#554ca0}.stage-heading b em{display:inline-block;margin-left:4px;padding:1px 4px;border-radius:5px;color:#c8c2ff;background:#332c79;font-size:8px;font-style:normal}.micro-step-plan{margin:9px 0;padding:8px;border:1px solid #2b3850;border-radius:7px;background:#0b1321}.micro-step-plan>strong{display:block;margin-bottom:7px;color:#c5c0ff;font-size:9px}.micro-step-plan ol{margin:0;padding:0;list-style:none}.micro-step-plan li{display:flex;align-items:flex-start;gap:7px;padding:5px 0;border-top:1px solid rgba(255,255,255,.05)}.micro-step-plan li:first-child{border-top:0}.micro-step-plan li>span{width:17px;height:17px;display:grid;flex:0 0 17px;place-items:center;border-radius:50%;color:#aaa3ff;background:#282253;font-size:8px}.micro-step-plan p{margin:0}.micro-step-plan b,.micro-step-plan small{display:block;font-size:9px}.micro-step-plan small{margin-top:2px;color:#6f7e94;line-height:1.4}.hint-ladder{display:grid;gap:6px;margin-top:9px}.hint-reveal{width:100%;display:flex;align-items:center;justify-content:center;gap:5px;padding:7px;border:1px dashed #4b4778;border-radius:6px;color:#b8b1ff;background:#171630;font-size:9px;cursor:pointer}.hint-reveal:disabled{color:#68738a;border-color:#30394a;background:#111823;cursor:default}.hint-card{padding:8px;border-left:2px solid #7467ef;border-radius:5px;background:#171b30}.hint-card span{float:right;color:#6f7c91;font-size:8px}.hint-card b{display:block;color:#bcb7ff;font-size:9px}.hint-card p{margin:4px 0 0;color:#9aa7ba;font-size:9px;line-height:1.55}.reflection-card{margin:10px 8px 14px;padding:10px;border:1px solid #34415a;border-radius:8px;background:#101a2a}.reflection-heading{display:flex;align-items:center;justify-content:space-between}.reflection-heading span{color:#d7def0;font-size:11px;font-weight:700}.reflection-heading em{padding:2px 6px;border-radius:8px;color:#e5b96c;background:#3a2d18;font-size:8px;font-style:normal}.reflection-heading em.done{color:#8cd6af;background:#173526}.reflection-card>p{margin:7px 0;color:#7f8da2;font-size:9px;line-height:1.5}.reflection-card label{display:block;margin-top:9px}.reflection-card label>span{display:block;margin-bottom:5px;color:#abb6c8;font-size:9px;line-height:1.45}.reflection-card textarea{width:100%;resize:vertical;box-sizing:border-box;padding:7px;border:1px solid #303e56;border-radius:6px;color:#dbe4f2;background:#09111e;font:9px/1.5 inherit;outline:none}.reflection-card textarea:focus{border-color:#6d5dfc}.reflection-card textarea:disabled{opacity:.7}.reflection-card .check-button{margin-top:10px}
 .process-evidence-summary{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;margin-top:12px;text-align:left}.process-evidence-summary span{padding:7px 9px;border:1px solid #dfe5ef;border-radius:7px;color:#7a8494;background:#f7f9fc;font-size:11px}.process-evidence-summary b{float:right;color:#465066}
-.editor-column{min-width:0;display:flex;flex-direction:column;overflow:hidden;background:#0b111d}.editor-tabs{flex:0 0 38px;display:flex;min-width:0;background:#0c1320;border-bottom:1px solid var(--line);overflow:hidden}.editor-tabs>button:not(.save-button){height:38px;display:flex;align-items:center;gap:6px;padding:0 10px;border:0;border-right:1px solid #202b3d;color:#8794a7;background:#101826;font-size:11px;cursor:pointer;white-space:nowrap}.editor-tabs>button.active{color:#e9eef7;background:#0b111d;border-top:1px solid #7464ff}.tab-dot{width:7px;height:7px;border-radius:50%;background:currentColor}.tab-close{font-size:12px;opacity:0}.editor-tabs button:hover .tab-close{opacity:1}.editor-tabs button i{font-style:normal;color:#887aff}.editor-spacer{flex:1}.save-button{border:0;border-left:1px solid var(--line);background:#0e1726;color:#9aa8bc;padding:0 11px;cursor:pointer;display:flex;gap:5px;align-items:center;font-size:11px}.monaco-host{min-width:0;min-height:200px;flex:1}.welcome-editor{grid-row:auto;flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;color:#8190a7}.welcome-logo{width:60px;height:60px;border-radius:18px;font-size:29px;opacity:.75}.welcome-editor h2{font-size:18px;color:#c9d3e2;margin:18px 0 6px}.welcome-editor p{font-size:12px;margin:0 0 20px}.terminal-panel{min-height:80px;overflow:hidden;border-top:1px solid var(--line);background:#090f1a}.terminal-resize-handle{flex:0 0 24px;position:relative;z-index:10;display:flex;align-items:center;justify-content:center;height:24px;cursor:ns-resize;user-select:none;margin:-2px 0}.terminal-resize-handle:hover .terminal-resize-bar,.workbench.resizing-terminal .terminal-resize-bar{height:6px;background:#5b6cf0;box-shadow:0 0 8px rgba(91,108,240,.35)}.terminal-resize-bar{width:100%;height:5px;border-radius:3px;background:#2a3a54;transition:all .15s}.workbench.resizing-terminal .agent-panel,.workbench.resizing-terminal .side-panel,.workbench.resizing-terminal .activity-bar,.workbench.resizing-terminal .side-panel-resize-handle{pointer-events:none}.workbench.resizing-terminal,.workbench.resizing-terminal *{user-select:none!important}.terminal-tabs{height:35px;display:flex;align-items:center;border-bottom:1px solid #1e293a}.terminal-tabs button{height:35px;border:0;color:#8997aa;background:transparent;font-size:11px;padding:0 12px;cursor:pointer}.terminal-tabs button.active{color:#e4eaf3;border-bottom:1px solid #796bff}.terminal-tabs span{margin-left:auto;color:#526077;font-size:10px}.terminal-tabs span.running{color:#5ed5a4}.terminal-tabs .stop-terminal{height:24px;margin-left:9px;padding:0 8px;border:1px solid #633844;border-radius:5px;color:#ff9aaa;background:#28141b}.terminal-output{height:calc(100% - 36px);overflow:auto;padding:9px 13px;color:#bfcbda;font:12px/1.55 'Cascadia Code',Consolas,monospace;cursor:text;user-select:text}.terminal-output *{user-select:text}.terminal-welcome{color:#687891;margin-bottom:6px}.terminal-line{display:flex;gap:8px}.terminal-line pre{margin:0;white-space:pre-wrap;font:inherit}.terminal-line.command pre{color:#e7ecf4}.terminal-line.error pre{color:#ff7f8f}.terminal-line.output pre{color:#a6b8ca}.terminal-line.status pre{color:#6fd2a8}.prompt-symbol{color:#58d5a2;font-weight:800}.prompt-env{color:#67d5a4;font-weight:700}.terminal-input-row{display:flex;align-items:center;gap:7px}.prompt-path{color:#8075ff}.terminal-input-row input{flex:1;border:0;outline:0;color:#fff;background:transparent;font:inherit;user-select:text}
+.editor-column{min-width:0;display:flex;flex-direction:column;overflow:hidden;background:#0b111d}.editor-tabs{flex:0 0 38px;display:flex;min-width:0;background:#0c1320;border-bottom:1px solid var(--line);overflow:hidden}.editor-tabs>button:not(.save-button){height:38px;display:flex;align-items:center;gap:6px;padding:0 10px;border:0;border-right:1px solid #202b3d;color:#8794a7;background:#101826;font-size:11px;cursor:pointer;white-space:nowrap}.editor-tabs>button.active{color:#e9eef7;background:#0b111d;border-top:1px solid #7464ff}.tab-dot{width:7px;height:7px;border-radius:50%;background:currentColor}.tab-close{font-size:12px;opacity:0}.editor-tabs button:hover .tab-close{opacity:1}.editor-tabs button i{font-style:normal;color:#887aff}.editor-spacer{flex:1}.editor-engine-badge{align-self:center;margin-right:8px;color:#65758c;font:9px 'Cascadia Code',Consolas,monospace;white-space:nowrap}.editor-tabs>.editor-hint-button{height:28px!important;align-self:center;margin-right:5px;border:1px solid #3d4a65!important;border-radius:6px;color:#b4adff!important;background:#1b2038!important}.editor-tabs>.editor-hint-button:hover{border-color:#7467ee!important;color:#fff!important}.save-button{border:0;border-left:1px solid var(--line);background:#0e1726;color:#9aa8bc;padding:0 11px;cursor:pointer;display:flex;gap:5px;align-items:center;font-size:11px}.code-editor-host{min-width:0;min-height:200px;flex:1;overflow:hidden}.code-editor-host :deep(.cm-editor){height:100%}.code-editor-host :deep(.cm-scroller){overflow:auto}.code-editor-host :deep(.cm-tooltip-autocomplete){z-index:50;min-width:240px;border-radius:7px;overflow:hidden;background:#121c2c}.code-editor-host :deep(.cm-tooltip-autocomplete ul li[aria-selected]){background:#4d43a6;color:#fff}.welcome-editor{grid-row:auto;flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;color:#8190a7}.welcome-logo{width:60px;height:60px;border-radius:18px;font-size:29px;opacity:.75}.welcome-editor h2{font-size:18px;color:#c9d3e2;margin:18px 0 6px}.welcome-editor p{font-size:12px;margin:0 0 20px}.terminal-panel{min-height:80px;overflow:hidden;border-top:1px solid var(--line);background:#090f1a}.terminal-resize-handle{flex:0 0 24px;position:relative;z-index:10;display:flex;align-items:center;justify-content:center;height:24px;cursor:ns-resize;user-select:none;margin:-2px 0}.terminal-resize-handle:hover .terminal-resize-bar,.workbench.resizing-terminal .terminal-resize-bar{height:6px;background:#5b6cf0;box-shadow:0 0 8px rgba(91,108,240,.35)}.terminal-resize-bar{width:100%;height:5px;border-radius:3px;background:#2a3a54;transition:all .15s}.workbench.resizing-terminal .agent-panel,.workbench.resizing-terminal .side-panel,.workbench.resizing-terminal .activity-bar,.workbench.resizing-terminal .side-panel-resize-handle{pointer-events:none}.workbench.resizing-terminal,.workbench.resizing-terminal *{user-select:none!important}.terminal-tabs{height:35px;display:flex;align-items:center;border-bottom:1px solid #1e293a}.terminal-tabs button{height:35px;border:0;color:#8997aa;background:transparent;font-size:11px;padding:0 12px;cursor:pointer}.terminal-tabs button.active{color:#e4eaf3;border-bottom:1px solid #796bff}.terminal-tabs span{margin-left:auto;color:#526077;font-size:10px}.terminal-tabs span.running{color:#5ed5a4}.terminal-tabs .stop-terminal{height:24px;margin-left:9px;padding:0 8px;border:1px solid #633844;border-radius:5px;color:#ff9aaa;background:#28141b}.terminal-output{height:calc(100% - 36px);overflow:auto;padding:9px 13px;color:#bfcbda;font:12px/1.55 'Cascadia Code',Consolas,monospace;cursor:text;user-select:text}.terminal-output *{user-select:text}.terminal-welcome{color:#687891;margin-bottom:6px}.terminal-line{display:flex;gap:8px}.terminal-line pre{margin:0;white-space:pre-wrap;font:inherit}.terminal-line.command pre{color:#e7ecf4}.terminal-line.error pre{color:#ff7f8f}.terminal-line.output pre{color:#a6b8ca}.terminal-line.status pre{color:#6fd2a8}.prompt-symbol{color:#58d5a2;font-weight:800}.prompt-env{color:#67d5a4;font-weight:700}.terminal-input-row{display:flex;align-items:center;gap:7px}.prompt-path{color:#8075ff}.terminal-input-row input{flex:1;border:0;outline:0;color:#fff;background:transparent;font:inherit;user-select:text}
 .stage-submit-banner{display:flex;flex:0 0 auto;align-items:center;justify-content:space-between;gap:16px;padding:9px 12px;border-bottom:1px solid #315543;background:linear-gradient(90deg,#10251f,#111d28)}.stage-submit-banner.variant{border-bottom-color:#4d4389;background:linear-gradient(90deg,#1b1838,#111d28)}.stage-submit-banner>div{min-width:0}.stage-submit-banner small,.stage-submit-banner b{display:block}.stage-submit-banner small{color:#66d5a6;font-size:9px;letter-spacing:.06em}.stage-submit-banner.variant small{color:#9c91ff}.stage-submit-banner b{margin-top:3px;overflow:hidden;color:#dce5f4;font-size:11px;text-overflow:ellipsis;white-space:nowrap}.stage-submit-banner .primary-action{flex:0 0 auto;justify-content:center;min-width:150px}
 .agent-panel{min-width:0;min-height:0;background:var(--panel);border-left:1px solid var(--line);display:grid;grid-template-rows:58px minmax(0,1fr) auto 142px}.agent-header{display:flex;align-items:center;gap:9px;padding:0 12px;border-bottom:1px solid var(--line)}.agent-avatar,.mini-avatar{display:grid;place-items:center;border-radius:10px;color:white;background:linear-gradient(135deg,#7a65ff,#4d7cff)}.agent-avatar{width:34px;height:34px}.agent-header>div:nth-child(2){flex:1;min-width:0}.agent-header b,.agent-header span{display:block}.agent-header b{font-size:12px}.agent-header span{max-width:235px;margin-top:3px;overflow:hidden;color:#7f8ea5;font-size:9px;text-overflow:ellipsis;white-space:nowrap}.agent-header span i{display:inline-block;width:6px;height:6px;margin-right:5px;border-radius:50%;background:#66748a}.agent-header span.ready i{background:#51d39a;box-shadow:0 0 7px rgba(81,211,154,.45)}.agent-header span.setup_required i{background:#e8aa52}.agent-header span.error i{background:#ff7184}.chat-list{min-height:0;overflow-x:hidden;overflow-y:auto;overscroll-behavior:contain;scrollbar-gutter:stable;padding:14px 12px}.chat-message{display:flex;gap:8px;margin-bottom:13px}.chat-message.user{justify-content:flex-end}.mini-avatar{width:24px;height:24px;flex:0 0 24px;font-size:10px}.message-bubble{max-width:88%;min-width:0;padding:9px 10px;border-radius:4px 11px 11px 11px;background:#182236;color:#c5d0df;font-size:11px;line-height:1.65;white-space:pre-wrap;overflow-wrap:anywhere}.message-bubble.runtime-message{border:1px solid #59492e;background:#211c16}.chat-message.assistant .message-bubble{white-space:normal}.chat-message.user .message-bubble{background:#4c43a2;color:white;border-radius:11px 4px 11px 11px}.message-bubble small{display:block;margin-top:7px;padding-top:6px;border-top:1px solid rgba(255,255,255,.08);color:#7f8da2;font-size:9px}.agent-observations{margin-top:8px;padding-top:7px;border-top:1px solid rgba(255,255,255,.08)}.agent-observations summary{color:#9c94ff;font-size:9px;cursor:pointer}.agent-observations>div{display:flex;align-items:flex-start;gap:6px;margin-top:6px}.agent-observations>div>span{color:#718099;font-size:8px}.agent-observations>div>span.completed,.agent-observations>div>span.passed{color:#54d59d}.agent-observations>div>span.attention{color:#efb35c}.agent-observations p{margin:0}.agent-observations p b,.agent-observations p small{display:block;margin:0;padding:0;border:0;font-size:9px}.agent-observations p small{margin-top:1px;color:#6f7d91}.assistant-markdown :deep(p){margin:0 0 8px}.assistant-markdown :deep(p:last-child){margin-bottom:0}.assistant-markdown :deep(ul),.assistant-markdown :deep(ol){margin:7px 0;padding-left:20px}.assistant-markdown :deep(h1),.assistant-markdown :deep(h2),.assistant-markdown :deep(h3){margin:12px 0 7px;color:#eef3fb;font-size:13px}.assistant-markdown :deep(code:not(pre code)){padding:2px 5px;border-radius:4px;color:#9fe0c2;background:#0b1321}.assistant-markdown :deep(.code-block-wrapper){margin:9px 0;border:1px solid #2b3850;border-radius:7px;background:#080f1b;overflow:hidden}.assistant-markdown :deep(.code-toolbar){display:flex;align-items:center;justify-content:space-between;gap:4px;padding:5px 7px;border-bottom:1px solid #273349;background:#111a29}.assistant-markdown :deep(.code-lang-tag){color:#8998ae;font-size:9px}.assistant-markdown :deep(.code-toolbar-actions){display:flex;gap:3px}.assistant-markdown :deep(.code-toolbar-btn){width:auto;height:auto;padding:3px 5px;border:0;border-radius:4px;color:#9ba9bd;background:#1b273a;font-size:8px;cursor:pointer}.assistant-markdown :deep(.code-toolbar-btn:hover){color:#fff;background:#34425b}.assistant-markdown :deep(pre){margin:0;padding:9px;overflow:auto;color:#c9d6e7;font:10px/1.55 'Cascadia Code',Consolas,monospace;white-space:pre}.typing{display:flex;gap:4px;padding:12px}.typing i{width:5px;height:5px;border-radius:50%;background:#8f83ff;animation:blink 1s infinite}.typing i:nth-child(2){animation-delay:.16s}.typing i:nth-child(3){animation-delay:.32s}@keyframes blink{50%{opacity:.25;transform:translateY(-2px)}}
 .tool-calls-inline{display:flex;flex-wrap:wrap;gap:5px;margin-bottom:8px;padding-bottom:7px;border-bottom:1px solid rgba(255,255,255,.06)}.tool-call-chip{display:inline-flex;align-items:center;gap:5px;padding:4px 8px;border-radius:6px;font-size:10px;background:#1a2438;border:1px solid #2b3850;color:#a9b6ca}.tool-call-chip.running{border-color:#5b4fc4;color:#c5bfff;background:#1e1850}.tool-call-chip.completed{border-color:#265443;color:#62d4a5;background:#0f2620}.tool-call-icon{font-size:11px}.tool-call-name{font-weight:650;color:#c9d4e8}.tool-call-arg{color:#7889a5;font-family:'Cascadia Code',Consolas,monospace;font-size:9px;margin-left:2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:180px}.quick-prompts{display:flex;flex-wrap:wrap;gap:5px;padding:7px 10px}.quick-prompts button{padding:5px 7px;border:1px solid #2a3850;border-radius:12px;color:#8998ae;background:#101a2a;font-size:9px;cursor:pointer}.quick-prompts button:hover{color:#c7c1ff;border-color:#6156bb}.quick-prompts .setup-model-button{width:100%;border-color:#6758d7;color:#c9c3ff;background:#282252}.agent-composer{margin:0 10px 10px;padding:8px;border:1px solid #34425b;border-radius:9px;background:#0a111e}.agent-composer:focus-within{border-color:#6c5fe7}.assistant-mode-switch{display:flex!important;justify-content:flex-start!important;gap:3px;margin:-2px 0 6px}.assistant-mode-switch button{width:auto!important;height:23px!important;padding:0 9px!important;border:1px solid #2c3950!important;border-radius:6px!important;color:#7f8da3!important;background:transparent!important;font-size:9px!important}.assistant-mode-switch button.active{color:#fff!important;border-color:#6658e9!important;background:#332c79!important}.agent-composer textarea{width:100%;resize:none;border:0;outline:0;color:#dce5f2;background:transparent;font:11px/1.5 inherit}.agent-composer textarea:disabled{color:#66748a;cursor:not-allowed}.agent-composer>div{display:flex;align-items:center;justify-content:space-between}.agent-composer span{color:#56647a;font-size:9px}.agent-composer button{width:27px;height:27px;border:0;border-radius:7px;color:white;background:#6658e9;cursor:pointer}.agent-composer button:disabled{opacity:.4}
@@ -2067,4 +2370,6 @@ button { font:inherit; }
 .knowledge-detail-loading .el-icon{font-size:36px;margin-bottom:12px}
 /* 变式迁移 */
 .variant-form{padding:4px 0}.variant-scenario-card{margin-bottom:14px;padding:14px;border:1px solid #3a4660;border-radius:9px;background:#0f1827}.variant-scenario-card h4{font-size:13px;color:#7b6eff;margin:0 0 10px}.variant-scenario-content{font-size:12px;color:#c5d0df;line-height:1.7}.variant-scenario-content :deep(h3){font-size:14px;color:#dce5f4;margin:0 0 8px}.variant-scenario-content :deep(p){margin:6px 0}.variant-scenario-content :deep(ul),.variant-scenario-content :deep(ol){margin:6px 0;padding-left:20px}.variant-scenario-content :deep(li){margin:3px 0}.variant-scenario-content :deep(code){padding:2px 5px;border-radius:4px;color:#9fe0c2;background:#0b1321;font-size:11px}.variant-scenario-content :deep(pre){padding:10px;border-radius:6px;background:#080f1b;overflow:auto}.variant-scenario-content :deep(pre code){padding:0;background:transparent;font-size:11px}.variant-instruction{margin:12px 0;color:#8998ae;font-size:12px;line-height:1.6}.variant-actions{display:flex;margin-top:16px}
+.variant-meta{display:flex;align-items:center;gap:7px;flex-wrap:wrap;margin:0 0 12px}.variant-meta span{padding:4px 8px;border:1px solid #36435b;border-radius:999px;color:#aab7ca;background:#111c2d;font-size:10px}.variant-meta b{margin-left:auto;color:#9fe0c2;font-size:13px}.variant-result-card{display:grid;gap:6px;padding:13px 14px;border:1px solid #315c4c;border-radius:9px;background:#10241d;color:#c8ded5}.variant-result-card b{color:#8fd7b8;font-size:14px}.variant-result-card span{font-size:12px}.variant-result-card p{margin:0;color:#8fa99e;font-size:11px;line-height:1.6}
+.repair-result-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin:16px 0}.repair-result-grid>div{display:grid;gap:5px;padding:10px;border:1px solid #313d52;border-radius:8px;background:#0e1725}.repair-result-grid small{color:#77869c;font-size:10px}.repair-result-grid b{color:#d9e2ef;font-size:14px}.repair-choice-actions{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:14px}.repair-choice-actions button{display:flex;align-items:center;justify-content:center;gap:6px}.text-review-button{margin-top:12px;border:0;color:#94a5bd;background:transparent;font-size:11px;cursor:pointer}.text-review-button:hover{color:#cbd6e6}
 </style>

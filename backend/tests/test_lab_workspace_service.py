@@ -390,6 +390,111 @@ class LabWorkspaceServiceTests(unittest.TestCase):
         self.assertEqual(overview["1-1"]["completed_stages"], ["structure", "environment"])
         self.assertEqual(overview["1-1"]["total_stages"], len(service._course("1-1")["stages"]))
 
+    def test_passed_state_restores_full_project_and_each_stage_result(self):
+        service.get_workspace(7, "1-1")
+        service.save_file(7, "1-1", "solution.py", CORRECT_BUILD_CHAT_MESSAGES)
+        service.save_file(7, "1-1", "app.py", CHAT_APP)
+        service.save_file(
+            7, "1-1", "requirements.txt",
+            "langchain\nlangchain-openai\npython-dotenv\n",
+        )
+        service.save_file(7, "1-1", ".env", "OPENAI_API_KEY=keep-local-secret\n")
+        root = service._root(7, "1-1")
+        course = service._course("1-1")
+        passed_results = service._legacy_passed_stage_results(course)
+        state = service._read_state(root)
+        state.update({
+            "acceptance_ever_passed": True,
+            "passed_solution_code": CORRECT_BUILD_CHAT_MESSAGES,
+            "passed_project_files": service._passed_project_snapshot(root),
+            "passed_stage_results": passed_results,
+        })
+        service._write_state(root, state)
+
+        service.save_file(7, "1-1", "solution.py", "raise NotImplementedError\n")
+        service.save_file(7, "1-1", "app.py", "print('changed')\n")
+        service.save_file(7, "1-1", "VARIANT_TASK.md", "old variant\n")
+        service.save_file(7, "1-1", "scratch.txt", "temporary\n")
+
+        restored = service.apply_project_state(
+            7,
+            "1-1",
+            "passed",
+            solution_code=CORRECT_BUILD_CHAT_MESSAGES,
+        )
+        files = {item["path"]: item["content"] for item in restored["files"]}
+
+        self.assertEqual(files["solution.py"], CORRECT_BUILD_CHAT_MESSAGES)
+        self.assertEqual(files["app.py"], CHAT_APP)
+        self.assertNotIn("VARIANT_TASK.md", files)
+        self.assertNotIn("scratch.txt", files)
+        self.assertIn("OPENAI_API_KEY=keep-local-secret", files[".env"])
+        self.assertEqual(
+            set(restored["completed_stages"]),
+            {item["id"] for item in course["stages"]},
+        )
+        self.assertEqual(set(restored["stage_results"]), set(restored["completed_stages"]))
+        self.assertTrue(all(item["passed"] for item in restored["stage_results"].values()))
+        implementation = restored["stage_results"]["implementation"]
+        business_check = next(
+            item for item in implementation["checks"]
+            if "业务测试点" in item["label"] or item["label"] == "核心函数行为"
+        )
+        self.assertGreaterEqual(len(business_check["cases"]), 9)
+        self.assertTrue(all(item["passed"] for item in business_check["cases"]))
+
+    def test_legacy_pass_record_is_upgraded_to_complete_project(self):
+        service.get_workspace(7, "1-1")
+        root = service._root(7, "1-1")
+        state = service._read_state(root)
+        state.update({
+            "acceptance_ever_passed": True,
+            "passed_solution_code": CORRECT_BUILD_CHAT_MESSAGES,
+            "passed_project_files": {
+                "README.md": "# old snapshot\n",
+                "solution.py": CORRECT_BUILD_CHAT_MESSAGES,
+            },
+            "passed_stage_results": service._legacy_passed_stage_results(
+                service._course("1-1"),
+            ),
+        })
+        service._write_state(root, state)
+
+        restored = service.apply_project_state(
+            7,
+            "1-1",
+            "passed",
+            solution_code=CORRECT_BUILD_CHAT_MESSAGES,
+        )
+        files = {item["path"]: item["content"] for item in restored["files"]}
+        self.assertIn("app.py", files)
+        self.assertIn("requirements.txt", files)
+        self.assertIn("model.invoke(messages)", files["app.py"])
+        self.assertIn("langchain-openai", files["requirements.txt"])
+
+        implementation = restored["stage_results"]["implementation"]
+        business_check = next(
+            item for item in implementation["checks"]
+            if "业务测试点" in item["label"] or item["label"] == "核心函数行为"
+        )
+        self.assertGreaterEqual(len(business_check["cases"]), 9)
+
+    def test_initial_reset_keeps_local_env_and_virtual_environment(self):
+        service.get_workspace(7, "1-1")
+        root = service._root(7, "1-1")
+        service.save_file(7, "1-1", ".env", "LLM_API_KEY=local-only\n")
+        (root / ".venv").mkdir(parents=True, exist_ok=True)
+        (root / ".venv" / "pyvenv.cfg").write_text("version = 3.11\n", encoding="utf-8")
+        service.save_file(7, "1-1", "scratch.py", "print('remove me')\n")
+
+        reset = service.get_workspace(7, "1-1", reset=True)
+        files = {item["path"]: item["content"] for item in reset["files"]}
+
+        self.assertTrue(reset["virtual_env"])
+        self.assertIn(".env", files)
+        self.assertNotIn("scratch.py", files)
+        self.assertIn("README.md", files)
+
 
 if __name__ == "__main__":
     unittest.main()
